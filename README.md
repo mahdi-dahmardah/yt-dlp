@@ -92,7 +92,7 @@ or Node.js. The desktop interface automatically enables Node.js when available.
 Run its input-validation tests with:
 
 ```bash
-QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test.test_desktop test.test_desktop_formats test.test_desktop_queue test.test_desktop_integration
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test.test_desktop test.test_desktop_formats test.test_desktop_queue test.test_desktop_integration test.test_desktop_schedule test.test_desktop_scheduler test.test_desktop_service
 ```
 
 To test real downloads at 360p, 720p, and fallback from unavailable 480p,
@@ -113,9 +113,10 @@ select all or individual videos, and click Add to queue to save without starting
 or Start download to add and start. Start / resume queue processes pending items
 one at a time. Failed items remain visible and can be retried explicitly; they do
 not block later downloads. Stop queue and closing the window preserve unfinished
-items for the next launch. Resuming requires clicking Start / resume queue;
-downloads never start automatically on launch. Partial files resume when the
-source server supports it.
+items. Without an enabled schedule, resuming requires clicking Start / resume
+queue. With a schedule enabled, the background service resumes pending items
+inside the configured window, even when the GUI is closed. Partial files resume
+when the source server supports it.
 
 The queue is stored in `$XDG_DATA_HOME/yt-dlp-desktop/queue.sqlite3`, or
 `~/.local/share/yt-dlp-desktop/queue.sqlite3` by default, outside the project and
@@ -130,7 +131,39 @@ best available lower resolution is selected; videos are never upscaled. If no
 format fits the limit, the download reports an error. Actual resolution is
 included in the filename so different qualities do not reuse the same file.
 It prefers MP4 video and M4A audio when available, with a fallback to other
-formats. Night scheduling and automatic channel monitoring are not included yet.
+formats. Automatic channel monitoring is not included yet.
+
+## Night scheduling (Ubuntu)
+
+Open the Night schedule tab, enable scheduling, set start/end hours, and save.
+Times use Asia/Kabul independently of the system timezone. Repeat every night is
+the default; uncheck it and choose a start date for a single window. The sample
+hours are 23:00–06:00, but scheduling stays disabled until explicitly enabled.
+Equal start/end hours are rejected. Windows crossing midnight are supported.
+
+Saving an enabled schedule installs/starts the `yt-dlp-night-scheduler.service`
+user service. No administrator password or graphical display is needed by the
+worker. Keep Ubuntu awake and your user session running. Closing the GUI does
+not stop the scheduled worker. At the end time, an active download is stopped
+and kept pending, including its partial file, for the next eligible window.
+An empty queue stays idle until pending items are available within the window.
+Failed items require an explicit retry, as with the manual queue.
+
+Stop queue pauses automatic execution for the rest of the current window;
+the next nightly window remains enabled. To cancel all future automatic runs,
+uncheck Enabled and save. A one-off schedule disables itself after its end.
+Manual Start queue can run outside scheduled hours. If started inside an active
+window it also respects that window's end time. Queue leases prevent manual and
+background workers from claiming the same job, and opening the GUI does not
+reset a background download.
+
+The opt-in `.venv/bin/python devscripts/test_desktop_night_schedule.py` test
+creates an isolated transient Ubuntu user service with a window starting at the
+next full minute and ending one minute later. It closes the GUI, checks a real
+YouTube download, checks cutoff of a slow local download and preservation of its
+partial file, and stops its test service on exit. Reports and a GUI screenshot
+are saved under `.venv/night-schedule-test/`. The regular tests use controlled
+clocks to cover midnight, next-night repetition, one-off expiry, and disabling.
 
 # INSTALLATION
 

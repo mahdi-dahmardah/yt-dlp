@@ -248,6 +248,10 @@ class DownloadWindow(QWidget):
         self.schedule_label = QLabel()
         self.schedule_label.setWordWrap(True)
         rows.addWidget(self.schedule_label)
+        note = QLabel('در ساعت پایان، دانلود ناتمام برای نوبت بعد حفظ می‌شود.\n'
+                      'می‌توانید پنجره را ببندید؛ کامپیوتر روشن بماند. «توقف صف» فقط همین نوبت را متوقف می‌کند.')
+        note.setWordWrap(True)
+        rows.addWidget(note)
         layout.addWidget(panel)
 
     def save_schedule(self):
@@ -282,7 +286,8 @@ class DownloadWindow(QWidget):
         elif active:
             text = f'بازهٔ دانلود فعال است؛ توقف در {active[1]:%H:%M} به وقت کابل.'
         elif future:
-            text = f'اجرای بعدی: {future[0]:%Y-%m-%d %H:%M} تا {future[1]:%Y-%m-%d %H:%M} — وقت کابل'
+            text = (f'اجرای بعدی: \u2066{future[0]:%Y-%m-%d %H:%M}\u2069 تا '
+                    f'\u2066{future[1]:%Y-%m-%d %H:%M}\u2069 — وقت کابل')
         else:
             text = 'بازهٔ یک‌باره پایان یافته است.'
         self.schedule_label.setText(text)
