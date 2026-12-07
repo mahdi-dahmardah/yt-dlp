@@ -18,7 +18,9 @@ class TestDesktopValidation(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.window = DownloadWindow()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.window = DownloadWindow(queue_path=Path(directory.name) / 'queue.sqlite3')
         self.addCleanup(self.window.close)
 
     def test_invalid_links_do_not_start_a_download(self):

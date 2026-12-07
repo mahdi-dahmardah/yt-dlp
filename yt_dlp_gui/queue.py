@@ -40,7 +40,8 @@ def collection_entry(info):
     except ValueError:
         return None
     return {'url': url, 'title': info.get('title') or info.get('id') or url,
-            'source': info.get('playlist_title') or info.get('channel') or ''}
+            'source': info.get('playlist_title') or info.get('channel') or '',
+            'duration': info.get('duration')}
 
 
 class QueueStore:

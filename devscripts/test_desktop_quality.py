@@ -4,6 +4,7 @@
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -20,7 +21,8 @@ def main():
     destination = root / '.venv' / 'gui-quality-test'
     destination.mkdir(parents=True, exist_ok=True)
     app = QApplication([])
-    window = DownloadWindow()
+    queue_directory = tempfile.TemporaryDirectory()
+    window = DownloadWindow(queue_path=Path(queue_directory.name) / 'queue.sqlite3')
     window.show()
     cases = iter(((360, 360), (480, 360), (720, 720)))
     state = {'ticks': 0, 'cases': []}

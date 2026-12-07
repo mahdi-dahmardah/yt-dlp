@@ -75,7 +75,8 @@ yt-dlp is a feature-rich command-line audio/video downloader with support for [t
 # Desktop interface (this fork)
 
 This fork includes an optional Persian desktop interface with a video URL field,
-download folder picker, video quality selection, and download progress.
+download folder picker, video quality selection, playlist/channel preview,
+and a persistent download queue.
 Downloads run in a separate process to keep the window responsive.
 
 With Python 3.11+ and FFmpeg installed:
@@ -91,7 +92,7 @@ or Node.js. The desktop interface automatically enables Node.js when available.
 Run its input-validation tests with:
 
 ```bash
-QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test.test_desktop test.test_desktop_formats
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test.test_desktop test.test_desktop_formats test.test_desktop_queue test.test_desktop_integration
 ```
 
 To test real downloads at 360p, 720p, and fallback from unavailable 480p,
@@ -99,14 +100,29 @@ run `.venv/bin/python devscripts/test_desktop_quality.py` from a graphical
 desktop session. This opt-in test accesses YouTube and saves its videos,
 resolution checks, and screenshot under `.venv/gui-quality-test/`.
 
-The interface downloads a single video at a time. Choose automatic quality or a
+Choose Single video, Playlist, or Channel. For collections, fetch the list first,
+select all or individual videos, and click Add to queue to save without starting,
+or Start download to add and start. Start / resume queue processes pending items
+one at a time. Failed items remain visible and can be retried explicitly; they do
+not block later downloads. Stop queue and closing the window preserve unfinished
+items for the next launch. Resuming requires clicking Start / resume queue;
+downloads never start automatically on launch. Partial files resume when the
+source server supports it.
+
+The queue is stored in `$XDG_DATA_HOME/yt-dlp-desktop/queue.sqlite3`, or
+`~/.local/share/yt-dlp-desktop/queue.sqlite3` by default, outside the project and
+its virtual environment. Quality and destination are saved per item. Duplicate
+videos with the same destination and quality are skipped even across playlists
+and channels. A single-instance lock prevents simultaneous queue workers.
+Live and upcoming broadcasts are excluded from collection previews.
+
+Choose automatic quality or a
 maximum resolution from 144p to 2160p. When that resolution is unavailable, the
 best available lower resolution is selected; videos are never upscaled. If no
 format fits the limit, the download reports an error. Actual resolution is
 included in the filename so different qualities do not reuse the same file.
 It prefers MP4 video and M4A audio when available, with a fallback to other
-formats. Playlist selection and cancellation are not yet included. Wait for an
-active download to finish before closing the window.
+formats. Night scheduling and automatic channel monitoring are not included yet.
 
 # INSTALLATION
 
