@@ -1,11 +1,13 @@
 """Shared download command and an OS-released queue worker lock."""
 
 import fcntl
+import json
 import shutil
 import sys
 from pathlib import Path
 
 from .formats import video_format
+from .subtitles import SubtitleOptions
 
 
 def runtime_args():
@@ -13,6 +15,13 @@ def runtime_args():
 
 
 def download_command(job):
+    subtitles = SubtitleOptions.from_job(job)
+    if subtitles.languages:
+        return [sys.executable, '-u', '-m', 'yt_dlp_gui.subtitle_worker', json.dumps(job)]
+    return video_command(job)
+
+
+def video_command(job):
     return [
         sys.executable, '-m', 'yt_dlp', '--ignore-config', '--no-playlist', '--newline', '--progress',
         '--no-simulate', '--socket-timeout', '20', '--retries', '2',

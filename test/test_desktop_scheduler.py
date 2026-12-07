@@ -63,11 +63,14 @@ class TestBackgroundScheduler(unittest.TestCase):
 
     def test_completes_in_background_and_saves_history(self):
         output = self.directory / 'finished.mp4'
+        subtitles = [str(output.with_suffix('.en.srt'))]
         code = (f'from pathlib import Path; import json; p=Path({str(output)!r}); '
-                'p.write_bytes(b"downloaded"); print("GUI_FILE " + json.dumps(str(p)), flush=True)')
+                'p.write_bytes(b"downloaded"); print("GUI_FILE " + json.dumps(str(p)), flush=True); '
+                f'print({("GUI_SUBTITLE_FILES " + json.dumps(subtitles))!r}, flush=True)')
         with self.command(code):
             self.wait_for(lambda: self.worker.store.jobs()[0]['status'] == 'completed')
         self.assertEqual(output.read_bytes(), b'downloaded')
+        self.assertEqual(json.loads(self.worker.store.jobs()[0]['subtitle_files']), subtitles)
 
     def test_end_time_stops_process_preserves_partial_and_releases_queue(self):
         partial = self.directory / 'video.part'

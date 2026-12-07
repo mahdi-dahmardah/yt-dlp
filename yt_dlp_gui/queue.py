@@ -5,6 +5,8 @@ import sqlite3
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from .subtitles import SubtitleOptions
+
 
 def canonical_url(url):
     parts = urlsplit(url.strip())
@@ -52,32 +54,43 @@ class QueueStore:
         self.db.row_factory = sqlite3.Row
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA synchronous=FULL')
+        self.db.execute('BEGIN IMMEDIATE')
         self.db.execute('''CREATE TABLE IF NOT EXISTS jobs (
             id INTEGER PRIMARY KEY, job_key TEXT NOT NULL UNIQUE,
             url TEXT NOT NULL, title TEXT NOT NULL, source TEXT NOT NULL,
             destination TEXT NOT NULL, height INTEGER,
             status TEXT NOT NULL DEFAULT 'pending',
             output_file TEXT, error TEXT NOT NULL DEFAULT '',
+            subtitle_options TEXT NOT NULL DEFAULT '{}',
+            subtitle_files TEXT NOT NULL DEFAULT '[]',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )''')
+        columns = {column['name'] for column in self.db.execute('PRAGMA table_info(jobs)')}
+        if 'subtitle_options' not in columns:
+            self.db.execute("ALTER TABLE jobs ADD COLUMN subtitle_options TEXT NOT NULL DEFAULT '{}'")
+        if 'subtitle_files' not in columns:
+            self.db.execute("ALTER TABLE jobs ADD COLUMN subtitle_files TEXT NOT NULL DEFAULT '[]'")
         self.db.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
         self.db.commit()
 
-    def add(self, entries, destination, height):
+    def add(self, entries, destination, height, subtitles=SubtitleOptions()):
         with self.db:
-            return self._add(entries, destination, height)
+            return self._add(entries, destination, height, subtitles)
 
-    def _add(self, entries, destination, height):
+    def _add(self, entries, destination, height, subtitles=SubtitleOptions()):
         """Insert items within the caller's transaction."""
         destination = str(Path(destination).expanduser().resolve())
         added = 0
         for entry in entries:
             url = canonical_url(entry['url'])
-            key = json.dumps([url, destination, height])
+            identity = [url, destination, height]
+            if subtitles.languages:
+                identity.append(subtitles.serialize())
+            key = json.dumps(identity)
             cursor = self.db.execute('''INSERT OR IGNORE INTO jobs
-                (job_key, url, title, source, destination, height)
-                VALUES (?, ?, ?, ?, ?, ?)''',
-                (key, url, entry.get('title') or url, entry.get('source') or '', destination, height))
+                (job_key, url, title, source, destination, height, subtitle_options)
+                VALUES (?, ?, ?, ?, ?, ?, ?)''',
+                (key, url, entry.get('title') or url, entry.get('source') or '', destination, height, subtitles.serialize()))
             added += cursor.rowcount
         return added
 
@@ -100,12 +113,13 @@ class QueueStore:
             self.db.rollback()
             raise
 
-    def update(self, job_id, status, *, output_file=None, error=''):
+    def update(self, job_id, status, *, output_file=None, error='', subtitle_files=()):
         if status not in ('pending', 'downloading', 'completed', 'failed'):
             raise ValueError('Invalid queue status')
         with self.db:
-            self.db.execute('UPDATE jobs SET status=?, output_file=?, error=? WHERE id=?',
-                            (status, str(output_file) if output_file else None, error, job_id))
+            self.db.execute('UPDATE jobs SET status=?, output_file=?, error=?, subtitle_files=? WHERE id=?',
+                            (status, str(output_file) if output_file else None, error,
+                             json.dumps(list(subtitle_files)), job_id))
 
     def retry_failed(self, job_id=None):
         query = "UPDATE jobs SET status='pending', error='' WHERE status='failed'"

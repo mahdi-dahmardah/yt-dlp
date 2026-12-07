@@ -26,6 +26,7 @@ class SchedulerWorker:
         self.process = None
         self.job = None
         self.output_file = None
+        self.subtitle_files = []
         self.error = ''
         self.buffer = ''
         self.channel_check = None
@@ -50,7 +51,8 @@ class SchedulerWorker:
             self.process.stdout.close()
             self.process = None
             if result == 0 and self.output_file and self.output_file.is_file():
-                self.store.update(self.job['id'], 'completed', output_file=self.output_file)
+                self.store.update(self.job['id'], 'completed', output_file=self.output_file,
+                                  subtitle_files=self.subtitle_files)
             else:
                 self.store.update(self.job['id'], 'failed', error=self.error or 'Background download failed')
             self.job = None
@@ -69,6 +71,7 @@ class SchedulerWorker:
             self.lease.release()
             return
         self.output_file = None
+        self.subtitle_files = []
         self.error = ''
         self.buffer = ''
         self.decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
@@ -122,6 +125,11 @@ class SchedulerWorker:
                 try:
                     self.output_file = Path(json.loads(line.removeprefix('GUI_FILE ')))
                 except (ValueError, TypeError):
+                    pass
+            elif line.startswith('GUI_SUBTITLE_FILES '):
+                try:
+                    self.subtitle_files = json.loads(line.removeprefix('GUI_SUBTITLE_FILES '))
+                except ValueError:
                     pass
             elif 'ERROR:' in line:
                 self.error = line.split('ERROR:', 1)[1].strip()

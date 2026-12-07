@@ -1,3 +1,4 @@
+import json
 from collections import Counter
 from pathlib import Path
 
@@ -5,6 +6,8 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QStyle, QVBoxLayout, QWidget,
 )
+
+from .subtitles import SubtitleOptions
 
 
 STATUS_LABELS = {
@@ -156,6 +159,21 @@ class QueueView(QWidget):
             error = label(job['error'], 'error')
             error.setWordWrap(True)
             detail_layout.addWidget(error)
+        preferences = SubtitleOptions.from_job(job)
+        if requested := preferences.languages:
+            languages = '، '.join(f'\u2066{code}\u2069' for code in requested)
+            subtitle_text = f'زبان‌های زیرنویس: {languages}'
+            if status == 'completed':
+                files = set(json.loads(job['subtitle_files']))
+                subtitle_text += f' · {len(files)} از {len(requested)} دریافت شد.'
+                if job['output_file']:
+                    missing = [code for code in requested if str(preferences.path_for(job['output_file'], code)) not in files]
+                    if missing:
+                        missing_codes = '، '.join(f'\u2066{code}\u2069' for code in missing)
+                        subtitle_text += f' دریافت‌نشده: {missing_codes}'
+            subtitle_summary = label(subtitle_text, 'hint')
+            subtitle_summary.setWordWrap(True)
+            detail_layout.addWidget(subtitle_summary)
         path = label(job['output_file'] or job['destination'], 'hint')
         path.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
         path.setAlignment(Qt.AlignmentFlag.AlignRight)

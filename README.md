@@ -92,7 +92,7 @@ or Node.js. The desktop interface automatically enables Node.js when available.
 Run its input-validation tests with:
 
 ```bash
-QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test.test_desktop test.test_desktop_formats test.test_desktop_queue test.test_desktop_integration test.test_desktop_schedule test.test_desktop_scheduler test.test_desktop_service test.test_desktop_channels
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test.test_desktop test.test_desktop_formats test.test_desktop_queue test.test_desktop_integration test.test_desktop_schedule test.test_desktop_scheduler test.test_desktop_service test.test_desktop_channels test.test_desktop_subtitles
 ```
 
 To test real downloads at 360p, 720p, and fallback from unavailable 480p,
@@ -133,6 +133,23 @@ format fits the limit, the download reports an error. Actual resolution is
 included in the filename so different qualities do not reuse the same file.
 It prefers MP4 video and M4A audio when available, with a fallback to other
 formats.
+
+## Subtitles
+
+After inspecting a link in Add download, enable Download subtitles and select
+one or more languages. For a single video, the language list reflects the
+available tracks. For playlists and channels, choose from the common languages;
+availability is checked separately for each queued video. Enable the automatic
+option to allow generated or translated captions where no ready caption exists.
+
+Subtitle choices are saved with each queue item and also apply to nightly
+downloads. Each downloaded language is saved as a separate SRT beside the video.
+An unavailable or failed subtitle does not discard the video. The queue details
+show how many of the requested subtitles were saved.
+
+Run `.venv/bin/python -m devscripts.test_desktop_subtitles` from the project root
+for an opt-in YouTube test. It selects languages in the GUI, restores the queue,
+and verifies the video and SRT files in an isolated destination.
 
 ## Follow YouTube channels
 
