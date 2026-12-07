@@ -72,6 +72,100 @@ yt-dlp is a feature-rich command-line audio/video downloader with support for [t
 <!-- MANPAGE: END EXCLUDED SECTION -->
 
 
+# Desktop interface (this fork)
+
+This fork includes an optional Persian desktop interface with a video URL field,
+download folder picker, video quality selection, playlist/channel preview,
+and a persistent download queue.
+Downloads run in a separate process to keep the window responsive.
+
+With Python 3.11+ and FFmpeg installed:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -e '.[default,desktop]'
+.venv/bin/yt-dlp-desktop
+```
+
+For full YouTube support, install a supported JavaScript runtime such as Deno
+or Node.js. The desktop interface automatically enables Node.js when available.
+Run its input-validation tests with:
+
+```bash
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test.test_desktop test.test_desktop_formats test.test_desktop_queue test.test_desktop_integration test.test_desktop_schedule test.test_desktop_scheduler test.test_desktop_service
+```
+
+To test real downloads at 360p, 720p, and fallback from unavailable 480p,
+run `.venv/bin/python devscripts/test_desktop_quality.py` from a graphical
+desktop session. This opt-in test accesses YouTube and saves its videos,
+resolution checks, and screenshot under `.venv/gui-quality-test/`.
+
+To test actual playlist/channel enumeration, video selection, duplicate skipping,
+queue persistence across window restarts, and three short YouTube downloads,
+run `.venv/bin/python devscripts/test_desktop_collections.py`. This opt-in test
+uses an isolated queue and saves its report, screenshot, and videos under
+`.venv/collection-test/`. The local integration tests above also verify that an
+interrupted HTTP download resumes using a Range request and that one failed
+item does not block later jobs.
+
+From Downloads, open Add download, paste a video, playlist, or channel link and
+click Inspect link. Select the videos, quality and destination, then choose
+Add to queue only or Add and start. The Downloads page shows progress and lets
+you filter by status. Open a row's details to see its folder or error, or remove
+the entry from the queue. Failed items can be retried individually and do
+not block later downloads. Stop queue and closing the window preserve unfinished
+items. Without an enabled schedule, resuming requires clicking Start / resume
+queue. With a schedule enabled, the background service resumes pending items
+inside the configured window, even when the GUI is closed. Partial files resume
+when the source server supports it.
+
+The queue is stored in `$XDG_DATA_HOME/yt-dlp-desktop/queue.sqlite3`, or
+`~/.local/share/yt-dlp-desktop/queue.sqlite3` by default, outside the project and
+its virtual environment. Quality and destination are saved per item. Duplicate
+videos with the same destination and quality are skipped even across playlists
+and channels. A single-instance lock prevents simultaneous queue workers.
+Live and upcoming broadcasts are excluded from collection previews.
+
+Choose automatic quality or a
+maximum resolution from 144p to 2160p. When that resolution is unavailable, the
+best available lower resolution is selected; videos are never upscaled. If no
+format fits the limit, the download reports an error. Actual resolution is
+included in the filename so different qualities do not reuse the same file.
+It prefers MP4 video and M4A audio when available, with a fallback to other
+formats. Automatic channel monitoring is not included yet.
+
+## Night scheduling (Ubuntu)
+
+Open the Night schedule tab, enable scheduling, set start/end hours, and save.
+Times use Asia/Kabul independently of the system timezone. Repeat every night is
+the default; uncheck it and choose a start date for a single window. The sample
+hours are 23:00–06:00, but scheduling stays disabled until explicitly enabled.
+Equal start/end hours are rejected. Windows crossing midnight are supported.
+
+Saving an enabled schedule installs/starts the `yt-dlp-night-scheduler.service`
+user service. No administrator password or graphical display is needed by the
+worker. Keep Ubuntu awake and your user session running. Closing the GUI does
+not stop the scheduled worker. At the end time, an active download is stopped
+and kept pending, including its partial file, for the next eligible window.
+An empty queue stays idle until pending items are available within the window.
+Failed items require an explicit retry, as with the manual queue.
+
+Stop queue pauses automatic execution for the rest of the current window;
+the next nightly window remains enabled. To cancel all future automatic runs,
+uncheck Enabled and save. A one-off schedule disables itself after its end.
+Manual Start queue can run outside scheduled hours. If started inside an active
+window it also respects that window's end time. Queue leases prevent manual and
+background workers from claiming the same job, and opening the GUI does not
+reset a background download.
+
+The opt-in `.venv/bin/python devscripts/test_desktop_night_schedule.py` test
+creates an isolated transient Ubuntu user service with a window starting at the
+next full minute and ending one minute later. It closes the GUI, checks a real
+YouTube download, checks cutoff of a slow local download and preservation of its
+partial file, and stops its test service on exit. Reports and a GUI screenshot
+are saved under `.venv/night-schedule-test/`. The regular tests use controlled
+clocks to cover midnight, next-night repetition, one-off expiry, and disabling.
+
 # INSTALLATION
 
 <!-- MANPAGE: BEGIN EXCLUDED SECTION -->

@@ -46,6 +46,7 @@ dynamic = ["version"]
 dependencies = []
 
 [project.optional-dependencies]
+desktop = ["PySide6>=6.12,<7"]
 default = [
     "brotli ; implementation_name == 'cpython' and sys_platform != 'ios'",
     "brotlicffi ; implementation_name != 'cpython'",
@@ -140,12 +141,16 @@ Funding = "https://github.com/yt-dlp/yt-dlp/blob/master/Maintainers.md#maintaine
 [project.scripts]
 yt-dlp = "yt_dlp:main"
 
+[project.gui-scripts]
+yt-dlp-desktop = "yt_dlp_gui:main"
+
 [project.entry-points.pyinstaller40]
 hook-dirs = "yt_dlp.__pyinstaller:get_hook_dirs"
 
 [tool.hatch.build.targets.sdist]
 include = [
     "/yt_dlp",
+    "/yt_dlp_gui",
     "/devscripts",
     "/test",
     "/.gitignore",  # included by default, needed for auto-excludes
@@ -164,7 +169,7 @@ artifacts = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["yt_dlp"]
+packages = ["yt_dlp", "yt_dlp_gui"]
 artifacts = [
     "/yt_dlp/extractor/lazy_extractors.py",
 ]

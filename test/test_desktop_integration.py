@@ -1,0 +1,225 @@
+"""GUI queue tests using a local HTTP server; no external websites are contacted."""
+
+import json
+import shutil
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from yt_dlp_gui.downloads import QueueLease
+from yt_dlp_gui.schedule import Schedule
+
+try:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    from yt_dlp_gui.app import DownloadWindow
+except ImportError:
+    QApplication = None
+
+
+@unittest.skipUnless(QApplication, 'Install the desktop extra')
+class TestQueueInterface(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.path = self.directory / 'queue.sqlite3'
+        self.window = self.make_window()
+
+    def make_window(self):
+        window = DownloadWindow(queue_path=self.path)
+        window.folder.setText(str(self.directory / 'downloads'))
+        self.addCleanup(window.close)
+        return window
+
+    def wait_for(self, condition, timeout=20000):
+        deadline = time.monotonic() + timeout / 1000
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            if condition():
+                return
+            # Release the GIL so the local HTTP server can stream concurrently.
+            time.sleep(0.02)
+        self.fail(f'Timed out: {self.window.status.text()}')
+
+    def test_selection_settings_and_pending_queue_survive_window_restart(self):
+        window = self.window
+        window.url.setText('https://www.youtube.com/playlist?list=test')
+        window.quality.setCurrentIndex(window.quality.findData(720))
+        for index in range(3):
+            window.parse_collection_line(json.dumps({
+                'url': f'https://youtu.be/test{index}', 'title': f'Video {index}',
+                'playlist_title': 'My playlist', 'duration': 5,
+            }))
+        window.check_entries(False)
+        self.assertFalse(window.add_to_queue())
+        window.preview.item(1, 0).setCheckState(Qt.CheckState.Checked)
+        self.assertTrue(window.add_to_queue())
+        self.assertFalse(window.add_to_queue())
+        window.close()
+        self.window = self.make_window()
+        jobs = self.window.store.jobs()
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0]['title'], 'Video 1')
+        self.assertEqual(jobs[0]['height'], 720)
+        self.assertEqual(jobs[0]['source'], 'My playlist')
+        self.assertEqual(jobs[0]['status'], 'pending')
+        self.assertFalse(self.window.busy)
+
+    def test_schedule_fields_save_and_restore_without_starting_downloads(self):
+        window = self.window
+        window.schedule_enabled.setChecked(True)
+        self.assertTrue(window.schedule_daily.isChecked())
+        self.assertTrue(window.save_schedule())
+        self.assertTrue(window.store.schedule().enabled)
+        self.assertFalse(window.busy)
+        window.close()
+        self.window = self.make_window()
+        self.assertTrue(self.window.schedule_enabled.isChecked())
+        self.assertEqual(self.window.schedule_start.time().toString('HH:mm'), '23:00')
+        self.assertEqual(self.window.schedule_end.time().toString('HH:mm'), '06:00')
+
+    def test_editing_inspected_link_discards_the_previous_playlist(self):
+        window = self.window
+        window.url.setText('https://www.youtube.com/playlist?list=first')
+        window.parse_collection_line(json.dumps({'url': 'https://youtu.be/first', 'title': 'First'}))
+        window.finish_inspection()
+        self.assertTrue(window.add_button.isEnabled())
+        window.url.setText('https://www.youtube.com/playlist?list=second')
+        self.assertFalse(window.add_button.isEnabled())
+        self.assertFalse(window.add_to_queue())
+        self.assertFalse(window.store.jobs())
+
+    def test_failed_filter_and_row_retry_only_change_selected_item(self):
+        window = self.window
+        window.store.add([{'url': f'https://youtu.be/{i}'} for i in range(3)], self.directory, 720)
+        first, second, pending = window.store.jobs()
+        for job in (first, second):
+            window.store.update(job['id'], 'failed', error='Offline')
+        window.refresh_queue()
+        next(control for control in window.queue_view.filters.buttons() if control.text() == 'ناموفق').click()
+        self.assertEqual(window.queue_view.rows_layout.count(), 3)  # Two rows and the stretch
+        window.queue_view.retry.emit(first['id'])
+        self.assertEqual(window.queue_view.rows_layout.count(), 2)
+        self.assertEqual([job['status'] for job in window.store.jobs()], ['pending', 'failed', 'pending'])
+
+    def test_stop_pauses_only_this_night(self):
+        window = self.window
+        window.clock = lambda: datetime(2026, 12, 8, 1, 0, tzinfo=ZoneInfo('Asia/Kabul'))
+        window.store.save_schedule(Schedule(enabled=True))
+        window.stop_queue()
+        schedule = window.store.schedule()
+        self.assertTrue(schedule.enabled)
+        self.assertIsNone(schedule.active_window(window.clock()))
+        self.assertEqual(schedule.next_window(window.clock())[0].day, 8)
+
+    def test_opening_gui_does_not_reset_an_active_background_job(self):
+        self.window.store.add([{'url': 'https://example.com/video.mp4'}], self.directory, 360)
+        self.window.store.claim_next()
+        lease = QueueLease(self.path)
+        self.assertTrue(lease.acquire())
+        self.addCleanup(lease.release)
+        self.window.close()
+        self.window = self.make_window()
+        self.assertEqual(self.window.store.jobs()[0]['status'], 'downloading')
+        self.window.poll_background()
+        self.assertTrue(self.window.external_active)
+        self.assertFalse(self.window.run_button.isEnabled())
+        self.assertTrue(self.window.stop_button.isEnabled())
+
+    def test_equal_schedule_times_are_rejected_without_overwriting_saved_settings(self):
+        window = self.window
+        original = window.store.schedule()
+        window.schedule_start.setTime(window.schedule_end.time())
+        self.assertFalse(window.save_schedule())
+        self.assertEqual(window.store.schedule(), original)
+
+    def test_service_failure_does_not_claim_schedule_was_enabled(self):
+        window = self.window
+        def fail_service(path):
+            raise RuntimeError('User service manager is unavailable')
+        window.service_installer = fail_service
+        window.schedule_enabled.setChecked(True)
+        self.assertFalse(window.save_schedule())
+        self.assertFalse(window.store.schedule().enabled)
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'Requires FFmpeg')
+    def test_interrupted_file_resumes_after_restart_and_queue_continues_after_error(self):
+        source = self.directory / 'source.mp4'
+        subprocess.run([
+            'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=320x180:r=10',
+            '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100',
+            '-t', '3', '-c:v', 'libx264', '-c:a', 'aac', '-shortest', str(source),
+        ], check=True, capture_output=True)
+        # A valid MP4 padding box keeps the transfer long enough to interrupt
+        # after network/file buffering, without needing a large encoded video.
+        content = source.read_bytes() + struct.pack('>I4s', 1024 * 1024 + 8, b'free') + bytes(1024 * 1024)
+        ranges = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == '/bad':
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                header = self.headers.get('Range')
+                offset = int(header.split('=')[1].split('-')[0]) if header else 0
+                if offset:
+                    ranges.append(offset)
+                self.send_response(206 if offset else 200)
+                self.send_header('Content-Type', 'video/mp4')
+                self.send_header('Content-Length', str(len(content) - offset))
+                self.send_header('Accept-Ranges', 'bytes')
+                if offset:
+                    self.send_header('Content-Range', f'bytes {offset}-{len(content) - 1}/{len(content)}')
+                self.end_headers()
+                try:
+                    for start in range(offset, len(content), 16384):
+                        self.wfile.write(content[start:start + 16384])
+                        self.wfile.flush()
+                        time.sleep(0.03)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f'http://127.0.0.1:{server.server_port}'
+        self.window.store.add([{'url': f'{base}/first.mp4'}], self.window.folder.text(), None)
+        self.window.run_queue()
+        self.wait_for(lambda: any(p.stat().st_size > 0 for p in self.directory.rglob('*.part')))
+        self.window.close()
+        self.window = self.make_window()
+        self.assertEqual(self.window.store.jobs()[0]['status'], 'pending')
+        self.window.store.add([{'url': f'{base}/bad'}, {'url': f'{base}/second.mp4'}], self.window.folder.text(), None)
+        self.window.run_queue()
+        self.wait_for(lambda: not self.window.queue_running and not self.window.busy)
+        jobs = self.window.store.jobs()
+        self.assertEqual([job['status'] for job in jobs], ['completed', 'failed', 'completed'])
+        self.assertTrue(ranges, 'The interrupted file was restarted instead of resumed')
+        for job in (jobs[0], jobs[2]):
+            self.assertEqual(Path(job['output_file']).read_bytes(), content)
+        self.window.close()
+        self.window = self.make_window()
+        self.assertEqual([job['status'] for job in self.window.store.jobs()], ['completed', 'failed', 'completed'])
+
+
+if __name__ == '__main__':
+    unittest.main()
