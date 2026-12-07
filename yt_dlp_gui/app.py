@@ -55,7 +55,7 @@ class DownloadWindow(QWidget):
         self.quality = QComboBox()
         self.quality.addItem('خودکار — بهترین کیفیت', None)
         for height in (144, 240, 360, 480, 720, 1080, 1440, 2160):
-            self.quality.addItem(f'حداکثر {height}p', height)
+            self.quality.addItem(f'حداکثر \u2066{height}p\u2069', height)
         quality_row.addWidget(self.quality, 1)
         layout.addLayout(quality_row)
         quality_note = QLabel('اگر کیفیت انتخاب‌شده موجود نباشد، بهترین کیفیت پایین‌تر دانلود می‌شود.')

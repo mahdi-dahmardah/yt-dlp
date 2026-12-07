@@ -91,8 +91,13 @@ or Node.js. The desktop interface automatically enables Node.js when available.
 Run its input-validation tests with:
 
 ```bash
-QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test.test_desktop
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test.test_desktop test.test_desktop_formats
 ```
+
+To test real downloads at 360p, 720p, and fallback from unavailable 480p,
+run `.venv/bin/python devscripts/test_desktop_quality.py` from a graphical
+desktop session. This opt-in test accesses YouTube and saves its videos,
+resolution checks, and screenshot under `.venv/gui-quality-test/`.
 
 The interface downloads a single video at a time. Choose automatic quality or a
 maximum resolution from 144p to 2160p. When that resolution is unavailable, the
