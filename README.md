@@ -110,9 +110,11 @@ item does not block later jobs.
 
 From Downloads, open Add download, paste a video, playlist, or channel link and
 click Inspect link. Select the videos, quality and destination, then choose
-Add to queue only or Add and start. The Downloads page shows progress and lets
-you filter by status. Open a row's details to see its folder or error, or remove
-the entry from the queue. Failed items can be retried individually and do
+Add to queue only or Add and start. The default Download queue view lists active,
+pending, then failed downloads. Completed items automatically move to the separate
+Completed view, newest completion first. Older entries without a completion time
+use the time they were added. Open a row's details to see its folder or error,
+or remove the entry from the list. Failed items can be retried individually and do
 not block later downloads. Stop queue and closing the window preserve unfinished
 items. Without an enabled schedule, resuming requires clicking Start / resume
 queue. With a schedule enabled, the background service resumes pending items

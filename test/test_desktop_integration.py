@@ -134,6 +134,46 @@ class TestQueueInterface(unittest.TestCase):
         self.assertEqual(window.queue_view.rows_layout.count(), 2)
         self.assertEqual([job['status'] for job in window.store.jobs()], ['pending', 'failed', 'pending'])
 
+    def test_queue_order_and_completed_history_use_their_own_sorting(self):
+        from PySide6.QtWidgets import QLabel
+
+        window = self.window
+        titles = ['ناموفق', 'بعدی', 'در حال اجرا', 'تکمیل تازه', 'تکمیل قبلی', 'تکمیل قدیمی', 'در انتظار دوم']
+        window.store.add([{'url': f'https://youtu.be/queue{i}', 'title': title} for i, title in enumerate(titles)],
+                         self.directory, 720)
+        failed, pending, active, newest, earlier, legacy, last = window.store.jobs()
+        sample = self.directory / 'sample.mp4'
+        sample.write_bytes(b'test')
+        window.store.update(failed['id'], 'failed', error='Offline')
+        window.store.update(active['id'], 'downloading')
+        for job in (newest, earlier, legacy):
+            window.store.update(job['id'], 'completed', output_file=sample)
+            self.assertTrue(next(item['completed_at'] for item in window.store.jobs() if item['id'] == job['id']))
+        with window.store.db:
+            window.store.db.executemany('UPDATE jobs SET created_at=?, completed_at=? WHERE id=?', [
+                ('2026-12-07 08:00:00', '2026-12-07 22:00:00', newest['id']),
+                ('2026-12-07 10:00:00', '2026-12-07 21:00:00', earlier['id']),
+                ('2026-12-07 09:00:00', None, legacy['id']),
+            ])
+
+        def visible_titles():
+            layout = window.queue_view.rows_layout
+            rows = [layout.itemAt(index).widget() for index in range(layout.count() - 1)]
+            return [item.text() for row in rows for item in row.findChildren(QLabel) if item.property('role') == 'title']
+
+        window.refresh_queue()
+        self.assertEqual(visible_titles(), [active['title'], pending['title'], last['title'], failed['title']])
+        window.queue_view.filter_buttons['completed'].click()
+        self.assertEqual(visible_titles(), [newest['title'], earlier['title'], legacy['title']])
+        self.assertTrue(sample.is_file())
+
+        window.queue_view.filter_buttons[None].click()
+        window.store.update(active['id'], 'completed', output_file=sample)
+        window.refresh_queue()
+        self.assertNotIn(active['title'], visible_titles())
+        window.queue_view.filter_buttons['completed'].click()
+        self.assertIn(active['title'], visible_titles())
+
     def test_stop_pauses_only_this_night(self):
         window = self.window
         window.clock = lambda: datetime(2026, 12, 8, 1, 0, tzinfo=ZoneInfo('Asia/Kabul'))

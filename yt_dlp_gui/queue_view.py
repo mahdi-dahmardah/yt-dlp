@@ -16,6 +16,7 @@ STATUS_LABELS = {
     'completed': 'کامل‌شده',
     'failed': 'ناموفق',
 }
+QUEUE_ORDER = {'downloading': 0, 'pending': 1, 'failed': 2}
 
 
 def label(text='', role=None):
@@ -42,6 +43,8 @@ class QueueView(QWidget):
         super().__init__()
         self.jobs = []
         self.status_filter = None
+        self.running = False
+        self.pending_count = 0
         self.progress = progress
         self.progress_label = progress_label
         self.expanded = set()
@@ -50,7 +53,7 @@ class QueueView(QWidget):
         tools = QHBoxLayout()
         self.filters = QButtonGroup(self)
         self.filter_buttons = {}
-        for status, text in ((None, 'همه'), ('pending', 'در انتظار'), ('completed', 'کامل‌شده'), ('failed', 'ناموفق')):
+        for status, text in ((None, 'صف دانلود'), ('pending', 'در انتظار'), ('failed', 'ناموفق'), ('completed', 'کامل‌شده')):
             control = button(text, 'filter')
             control.setCheckable(True)
             control.setChecked(status is None)
@@ -81,8 +84,18 @@ class QueueView(QWidget):
         self.filter_buttons[status].setChecked(True)
         self.render(self.jobs)
 
+    def set_running(self, running):
+        self.running = running
+        self.run_button.setVisible(not running)
+        self.run_button.setEnabled(not running and self.pending_count > 0)
+        self.stop_button.setVisible(running)
+        self.stop_button.setEnabled(running)
+
     def render(self, jobs):
         self.jobs = jobs
+        counts = Counter(job['status'] for job in jobs)
+        self.pending_count = counts['pending']
+        self.set_running(self.running)
         self.expanded.intersection_update(job['id'] for job in jobs)
         for item in (self.progress, self.progress_label):
             item.hide()
@@ -92,17 +105,30 @@ class QueueView(QWidget):
             if item.widget():
                 item.widget().hide()
                 item.widget().deleteLater()
-        shown = [job for job in jobs if self.status_filter is None or job['status'] == self.status_filter]
-        shown.sort(key=lambda job: job['status'] != 'downloading')
+        if self.status_filter is None:
+            shown = [job for job in jobs if job['status'] in QUEUE_ORDER]
+            shown.sort(key=lambda job: (QUEUE_ORDER[job['status']], job['id']))
+        else:
+            shown = [job for job in jobs if job['status'] == self.status_filter]
+            if self.status_filter == 'completed':
+                shown.sort(key=lambda job: (job['completed_at'] or job['created_at'], job['id']), reverse=True)
         if not shown:
-            empty = label('در این بخش دانلودی وجود ندارد.' if jobs else 'هنوز دانلودی به صف اضافه نشده است.', 'hint')
+            messages = {
+                None: ('صف دانلود خالی است. موارد انجام‌شده در بخش «کامل‌شده» هستند.'
+                       if counts['completed'] else 'صف دانلود خالی است.'),
+                'pending': 'ویدئویی در انتظار دانلود نیست.',
+                'failed': 'دانلود ناموفقی وجود ندارد.',
+                'completed': 'هنوز دانلودی کامل نشده است.',
+            }
+            empty = label(messages[self.status_filter], 'hint')
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setWordWrap(True)
             empty.setMinimumHeight(105)
             self.rows_layout.addWidget(empty)
         for job in shown:
             self.rows_layout.addWidget(self.build_row(job))
         self.rows_layout.addStretch()
-        return Counter(job['status'] for job in jobs)
+        return counts
 
     def build_row(self, job):
         row = QFrame()
@@ -181,7 +207,7 @@ class QueueView(QWidget):
         path.setWordWrap(True)
         detail_layout.addWidget(path)
         if status != 'downloading':
-            remove = button('حذف از صف', 'details')
+            remove = button('حذف از سابقه' if status == 'completed' else 'حذف از صف', 'details')
             remove.clicked.connect(lambda: self.remove.emit(job['id']))
             detail_layout.addWidget(remove, 0, Qt.AlignmentFlag.AlignRight)
         column.addWidget(details)
