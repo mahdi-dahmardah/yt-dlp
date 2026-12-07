@@ -1,0 +1,113 @@
+import json
+import sys
+import tempfile
+import time
+import unittest
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+from yt_dlp_gui.downloads import QueueLease
+from yt_dlp_gui.schedule import Schedule
+from yt_dlp_gui.scheduler import SchedulerWorker
+
+
+class TestBackgroundScheduler(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.now = datetime(2026, 12, 7, 23, 0, tzinfo=ZoneInfo('Asia/Kabul'))
+        self.worker = SchedulerWorker(self.directory / 'queue.sqlite3', clock=lambda: self.now)
+        self.addCleanup(self.worker.close)
+        self.worker.store.save_schedule(Schedule(enabled=True))
+        self.worker.store.add([{'url': 'https://example.com/test.mp4'}], self.directory, 360)
+
+    def command(self, code):
+        return patch('yt_dlp_gui.scheduler.download_command', return_value=[sys.executable, '-c', code])
+
+    def wait_for(self, condition):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            self.worker.tick()
+            if condition():
+                return
+            time.sleep(0.02)
+        self.fail('Scheduler did not reach the expected state')
+
+    def test_no_start_before_window(self):
+        self.now = self.now.replace(hour=22)
+        self.worker.tick()
+        self.assertIsNone(self.worker.process)
+        self.assertEqual(self.worker.store.jobs()[0]['status'], 'pending')
+
+    def test_completes_in_background_and_saves_history(self):
+        output = self.directory / 'finished.mp4'
+        code = (f'from pathlib import Path; import json; p=Path({str(output)!r}); '
+                'p.write_bytes(b"downloaded"); print("GUI_FILE " + json.dumps(str(p)), flush=True)')
+        with self.command(code):
+            self.wait_for(lambda: self.worker.store.jobs()[0]['status'] == 'completed')
+        self.assertEqual(output.read_bytes(), b'downloaded')
+
+    def test_end_time_stops_process_preserves_partial_and_releases_queue(self):
+        partial = self.directory / 'video.part'
+        code = f'from pathlib import Path; import time; Path({str(partial)!r}).write_bytes(b"partial"); time.sleep(30)'
+        with self.command(code):
+            self.wait_for(partial.exists)
+            self.now = self.now.replace(day=8, hour=6)
+            self.worker.tick()
+        self.assertIsNone(self.worker.process)
+        self.assertEqual(self.worker.store.jobs()[0]['status'], 'pending')
+        self.assertEqual(partial.read_bytes(), b'partial')
+        lease = QueueLease(self.worker.store.path)
+        self.assertTrue(lease.acquire())
+        lease.release()
+
+    def test_disabling_schedule_stops_active_download(self):
+        with self.command('import time; time.sleep(30)'):
+            self.worker.tick()
+            self.worker.store.save_schedule(Schedule(enabled=False))
+            self.worker.tick()
+        self.assertIsNone(self.worker.process)
+        self.assertEqual(self.worker.store.jobs()[0]['status'], 'pending')
+
+    def test_pause_for_current_night_stops_and_does_not_restart(self):
+        with self.command('import time; time.sleep(30)'):
+            self.worker.tick()
+            self.worker.store.save_schedule(replace(Schedule(enabled=True), paused_until='2026-12-08T06:00:00+04:30'))
+            self.worker.tick()
+            self.worker.tick()
+        self.assertIsNone(self.worker.process)
+
+    def test_manual_worker_lock_prevents_duplicate_start_or_recovery(self):
+        lease = QueueLease(self.worker.store.path)
+        self.assertTrue(lease.acquire())
+        try:
+            job = self.worker.store.claim_next()
+            self.worker.tick()
+            self.assertIsNone(self.worker.process)
+            self.assertEqual(self.worker.store.jobs()[0]['status'], 'downloading')
+            self.worker.store.update(job['id'], 'pending')
+        finally:
+            lease.release()
+
+    def test_one_off_disables_itself_at_end(self):
+        self.worker.store.save_schedule(Schedule(enabled=True, daily=False, one_date='2026-12-07'))
+        self.now = self.now.replace(day=8, hour=6)
+        self.worker.tick()
+        self.assertFalse(self.worker.store.schedule().enabled)
+
+    def test_failed_item_does_not_block_next(self):
+        self.worker.store.add([{'url': 'https://example.com/second.mp4'}], self.directory, 360)
+        output = self.directory / 'second.mp4'
+        good = f'from pathlib import Path; Path({str(output)!r}).write_bytes(b"ok"); print({("GUI_FILE " + json.dumps(str(output)))!r})'
+        with patch('yt_dlp_gui.scheduler.download_command', side_effect=[
+            [sys.executable, '-c', 'raise SystemExit(1)'], [sys.executable, '-c', good],
+        ]):
+            self.wait_for(lambda: [j['status'] for j in self.worker.store.jobs()] == ['failed', 'completed'])
+
+
+if __name__ == '__main__':
+    unittest.main()

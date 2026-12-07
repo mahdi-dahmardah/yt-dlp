@@ -5,6 +5,8 @@ import shutil
 import signal
 import sqlite3
 import sys
+from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -16,7 +18,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .formats import video_format
+from .downloads import QueueLease, download_command, runtime_args
 from .queue import QueueStore, collection_entry
 
 
@@ -32,15 +34,14 @@ def valid_url(url):
         return False
 
 
-def runtime_args():
-    return ['--js-runtimes', 'node'] if shutil.which('node') else []
-
-
 class DownloadWindow(QWidget):
     def __init__(self, queue_path=None):
         super().__init__()
         self.store = QueueStore(queue_path or data_directory() / 'queue.sqlite3')
-        self.store.recover_interrupted()
+        self.lease = QueueLease(self.store.path)
+        if self.lease.acquire():
+            self.store.recover_interrupted()
+            self.lease.release()
         self.queue_running = False
         self.current_job = None
         self.stopping = False
@@ -351,6 +352,10 @@ class DownloadWindow(QWidget):
         if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
             self.status.setText('برای اجرای صف، FFmpeg باید نصب باشد.')
             return
+        if not self.lease.acquire():
+            self.status.setText('صف در حال اجرای زمان‌بندی‌شده است؛ اجرای هم‌زمان ممکن نیست.')
+            return
+        self.store.recover_interrupted()
         self.queue_running = True
         self.start_next()
 
@@ -360,6 +365,7 @@ class DownloadWindow(QWidget):
         self.current_job = self.store.claim_next()
         if not self.current_job:
             self.queue_running = False
+            self.lease.release()
             self.set_busy(False)
             self.refresh_queue()
             return
@@ -377,18 +383,10 @@ class DownloadWindow(QWidget):
         self.open_folder.setEnabled(False)
         self.progress.setRange(0, 0)
         self.status.setText(f'در حال دریافت: {job["title"]}')
-        args = [
-            '-m', 'yt_dlp', '--ignore-config', '--no-playlist', '--newline', '--progress',
-            '--no-simulate', '--socket-timeout', '20', '--retries', '2',
-            '--format', video_format(job['height']), '--extractor-retries', '2',
-            '--progress-delta', '0.2', '--progress-template', 'download:GUI_PROGRESS %(progress)j',
-            '--print', 'before_dl:GUI_TITLE %(title)j', '--print', 'after_move:GUI_FILE %(filepath)j',
-            '--paths', job['destination'], '--output', '%(title).150B [%(id)s] [%(height)sp].%(ext)s',
-            *runtime_args(), '--', job['url'],
-        ]
+        command = download_command(job)
         self.set_busy(True)
         self.refresh_queue()
-        self.process.start(sys.executable, args)
+        self.process.start(command[0], command[1:])
 
     def read_output(self, channel):
         data = (self.process.readAllStandardOutput() if channel == 'stdout'
@@ -459,8 +457,13 @@ class DownloadWindow(QWidget):
             self.last_error = 'اجرای موتور دانلود ممکن نشد. نصب برنامه را بررسی کنید.'
             self.download_finished(-1, QProcess.ExitStatus.CrashExit)
 
-    def stop_queue(self):
+    def stop_queue(self, checked=False, *, pause_schedule=True):
         self.queue_running = False
+        if pause_schedule:
+            schedule = self.store.schedule()
+            active = schedule.active_window(datetime.now(timezone.utc))
+            if active:
+                self.store.save_schedule(replace(schedule, paused_until=active[1].isoformat()))
         if self.loading:
             self.collection_cancelled = True
             self.collection_process.kill()
@@ -483,6 +486,7 @@ class DownloadWindow(QWidget):
                         pass
                 self.process.kill()
                 self.process.waitForFinished(1500)
+        self.lease.release()
         self.set_busy(False)
 
     def refresh_queue(self):
@@ -526,7 +530,7 @@ class DownloadWindow(QWidget):
     def closeEvent(self, event):
         if not self._closing:
             self._closing = True
-            self.stop_queue()
+            self.stop_queue(pause_schedule=False)
             self.store.close()
         event.accept()
 
