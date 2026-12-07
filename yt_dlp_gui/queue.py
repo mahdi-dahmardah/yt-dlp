@@ -1,0 +1,113 @@
+"""Transactional, persistent queue independent of the graphical interface."""
+
+import json
+import sqlite3
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+
+def canonical_url(url):
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or '').lower()
+    video_id = None
+    if host in ('youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'):
+        if parts.path == '/watch':
+            video_id = parse_qs(parts.query).get('v', [None])[0]
+        elif parts.path.startswith(('/shorts/', '/live/')):
+            video_id = parts.path.split('/')[2]
+    elif host == 'youtu.be':
+        video_id = parts.path.strip('/')
+    if video_id:
+        return f'https://www.youtube.com/watch?v={video_id}'
+    if parts.scheme not in ('http', 'https') or not host:
+        raise ValueError('A valid HTTP or HTTPS video URL is required')
+    return url.strip()
+
+
+def collection_entry(info):
+    """Return a downloadable video, excluding nested collections and live events."""
+    if not isinstance(info, dict) or info.get('_type') in ('playlist', 'multi_video'):
+        return None
+    if info.get('live_status') in ('is_live', 'is_upcoming'):
+        return None
+    url = info.get('webpage_url') or info.get('url')
+    if not url and info.get('ie_key') == 'Youtube' and info.get('id'):
+        url = f'https://www.youtube.com/watch?v={info["id"]}'
+    if not isinstance(url, str):
+        return None
+    try:
+        url = canonical_url(url)
+    except ValueError:
+        return None
+    return {'url': url, 'title': info.get('title') or info.get('id') or url,
+            'source': info.get('playlist_title') or info.get('channel') or ''}
+
+
+class QueueStore:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.path)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.execute('PRAGMA synchronous=FULL')
+        self.db.execute('''CREATE TABLE IF NOT EXISTS jobs (
+            id INTEGER PRIMARY KEY, job_key TEXT NOT NULL UNIQUE,
+            url TEXT NOT NULL, title TEXT NOT NULL, source TEXT NOT NULL,
+            destination TEXT NOT NULL, height INTEGER,
+            status TEXT NOT NULL DEFAULT 'pending',
+            output_file TEXT, error TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )''')
+        self.db.commit()
+
+    def add(self, entries, destination, height):
+        destination = str(Path(destination).expanduser().resolve())
+        added = 0
+        with self.db:
+            for entry in entries:
+                url = canonical_url(entry['url'])
+                key = json.dumps([url, destination, height])
+                cursor = self.db.execute('''INSERT OR IGNORE INTO jobs
+                    (job_key, url, title, source, destination, height)
+                    VALUES (?, ?, ?, ?, ?, ?)''',
+                    (key, url, entry.get('title') or url, entry.get('source') or '', destination, height))
+                added += cursor.rowcount
+        return added
+
+    def jobs(self):
+        return [dict(row) for row in self.db.execute('SELECT * FROM jobs ORDER BY id')]
+
+    def recover_interrupted(self):
+        with self.db:
+            self.db.execute("UPDATE jobs SET status='pending', error='' WHERE status='downloading'")
+
+    def claim_next(self):
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            job = self.db.execute("SELECT * FROM jobs WHERE status='pending' ORDER BY id LIMIT 1").fetchone()
+            if job:
+                self.db.execute("UPDATE jobs SET status='downloading', error='' WHERE id=?", (job['id'],))
+            self.db.commit()
+            return dict(job) if job else None
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def update(self, job_id, status, *, output_file=None, error=''):
+        if status not in ('pending', 'downloading', 'completed', 'failed'):
+            raise ValueError('Invalid queue status')
+        with self.db:
+            self.db.execute('UPDATE jobs SET status=?, output_file=?, error=? WHERE id=?',
+                            (status, str(output_file) if output_file else None, error, job_id))
+
+    def retry_failed(self):
+        with self.db:
+            return self.db.execute("UPDATE jobs SET status='pending', error='' WHERE status='failed'").rowcount
+
+    def remove(self, ids):
+        with self.db:
+            self.db.executemany("DELETE FROM jobs WHERE id=? AND status!='downloading'", ((i,) for i in ids))
+
+    def close(self):
+        self.db.close()
