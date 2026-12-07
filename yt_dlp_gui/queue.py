@@ -60,6 +60,7 @@ class QueueStore:
             output_file TEXT, error TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )''')
+        self.db.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
         self.db.commit()
 
     def add(self, entries, destination, height):
@@ -112,3 +113,13 @@ class QueueStore:
 
     def close(self):
         self.db.close()
+
+    def schedule(self):
+        from .schedule import Schedule
+        row = self.db.execute("SELECT value FROM settings WHERE key='schedule'").fetchone()
+        return Schedule(**json.loads(row['value'])) if row else Schedule()
+
+    def save_schedule(self, schedule):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('schedule', ?)",
+                            (json.dumps(schedule.to_dict()),))
