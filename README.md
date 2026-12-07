@@ -100,6 +100,14 @@ run `.venv/bin/python devscripts/test_desktop_quality.py` from a graphical
 desktop session. This opt-in test accesses YouTube and saves its videos,
 resolution checks, and screenshot under `.venv/gui-quality-test/`.
 
+To test actual playlist/channel enumeration, video selection, duplicate skipping,
+queue persistence across window restarts, and three short YouTube downloads,
+run `.venv/bin/python devscripts/test_desktop_collections.py`. This opt-in test
+uses an isolated queue and saves its report, screenshot, and videos under
+`.venv/collection-test/`. The local integration tests above also verify that an
+interrupted HTTP download resumes using a Range request and that one failed
+item does not block later jobs.
+
 Choose Single video, Playlist, or Channel. For collections, fetch the list first,
 select all or individual videos, and click Add to queue to save without starting,
 or Start download to add and start. Start / resume queue processes pending items
