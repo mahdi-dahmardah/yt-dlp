@@ -86,7 +86,7 @@ def main():
     window.schedule_enabled.setChecked(True)
     window.schedule_start.setTime(QTime(start.hour, start.minute))
     window.schedule_end.setTime(QTime(end.hour, end.minute))
-    window.tabs.setCurrentIndex(1)
+    window.pages.setCurrentIndex(1)
     window.show()
     observer = None
     try:

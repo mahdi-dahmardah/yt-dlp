@@ -10,7 +10,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from yt_dlp_gui.app import DownloadWindow
@@ -49,15 +48,15 @@ def main():
     def collection_ready(exit_code, exit_status):
         nonlocal window
         try:
-            assert exit_code == 0, window.status.text()
-            assert window.entries, window.status.text()
+            assert exit_code == 0, window.dialog_status.text()
+            assert window.entries, window.dialog_status.text()
             assert not any((run_directory / 'videos').glob('*')), 'Listing started a download'
             if state['stage'] == 'playlist':
                 state['playlist_count'] = len(window.entries)
-                QTest.mouseClick(window.add_button, Qt.MouseButton.LeftButton)
+                window.add_button.click()
                 count = len(window.store.jobs())
-                assert count >= 1
-                QTest.mouseClick(window.add_button, Qt.MouseButton.LeftButton)
+                assert count >= 1, window.dialog_status.text() or window.status.text()
+                assert not window.add_to_queue()
                 assert len(window.store.jobs()) == count
                 state['duplicate_skipped'] = True
                 window.close()
@@ -66,7 +65,7 @@ def main():
                 assert not window.busy
                 state['playlist_saved_after_restart'] = True
                 state['stage'] = 'channel'
-                window.source_type.setCurrentIndex(window.source_type.findData('channel'))
+                window.show_add_dialog()
                 window.url.setText('https://www.youtube.com/channel/UCiu-3thuViMebBjw_5nWYrA')
                 window.collection_process.finished.connect(collection_ready)
                 QTimer.singleShot(100, window.fetch_collection)
@@ -78,7 +77,7 @@ def main():
                 for row, entry in enumerate(window.entries):
                     if any(video_id in entry['url'] for video_id in ids):
                         window.preview.item(row, 0).setCheckState(Qt.CheckState.Checked)
-                QTest.mouseClick(window.add_button, Qt.MouseButton.LeftButton)
+                window.add_button.click()
                 assert len(window.store.jobs()) == 3, window.store.jobs()
                 state['selected_unique_videos'] = 3
                 window.close()
@@ -88,7 +87,7 @@ def main():
                 state['channel_saved_after_restart'] = True
                 state['stage'] = 'downloading'
                 state['download_tick'] = state['ticks']
-                QTest.mouseClick(window.run_button, Qt.MouseButton.LeftButton)
+                window.run_button.click()
         except Exception as error:
             finish(error)
 
@@ -123,7 +122,7 @@ def main():
             finish(error)
 
     window = make_window()
-    window.source_type.setCurrentIndex(window.source_type.findData('playlist'))
+    window.show_add_dialog()
     window.url.setText('https://www.youtube.com/playlist?list=PLt5yu3-wZAlQAaPZ5Z-rJoTdbT-45Q7c0')
     window.collection_process.finished.connect(collection_ready)
     ticker = QTimer()

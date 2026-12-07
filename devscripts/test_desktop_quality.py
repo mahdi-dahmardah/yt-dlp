@@ -20,6 +20,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     destination = root / '.venv' / 'gui-quality-test'
     destination.mkdir(parents=True, exist_ok=True)
+    destination = Path(tempfile.mkdtemp(prefix='run-', dir=destination))
     app = QApplication([])
     queue_directory = tempfile.TemporaryDirectory()
     window = DownloadWindow(queue_path=Path(queue_directory.name) / 'queue.sqlite3')
@@ -46,20 +47,27 @@ def main():
             window.grab().save(str(destination / 'success.png'))
             finish()
             return
-        state.update(ceiling=ceiling, expected=expected, started_at_tick=state['ticks'])
+        state.update(ceiling=ceiling, expected=expected)
+        window.show_add_dialog()
         window.folder.setText(str(destination / f'{ceiling}p'))
         window.quality.setCurrentIndex(window.quality.findData(ceiling))
         window.url.setText('https://www.youtube.com/watch?v=el3E4MbxRqQ')
+        QTest.mouseClick(window.fetch_button, Qt.MouseButton.LeftButton)
+
+    def inspected(exit_code, _exit_status):
+        if exit_code != 0 or not window.start_button.isEnabled():
+            finish(window.dialog_status.text())
+            return
+        state['started_at_tick'] = state['ticks']
         QTest.mouseClick(window.start_button, Qt.MouseButton.LeftButton)
-        if not window.busy or window.quality.isEnabled():
-            finish('Download did not start or quality control remained editable')
+        if not window.busy or window.add_dialog.isVisible():
+            finish('Download did not start or the dialog stayed open')
 
     def completed(exit_code, exit_status):
         try:
             assert exit_code == 0, window.status.text()
             assert window.output_file and window.output_file.is_file(), window.status.text()
             assert window.progress.value() == 100
-            assert window.quality.isEnabled() and window.start_button.isEnabled()
             ticks = state['ticks'] - state['started_at_tick']
             assert ticks > 5, 'GUI event loop was not responsive'
             info = json.loads(subprocess.check_output([
@@ -86,6 +94,7 @@ def main():
         window.process.waitForFinished(2000)
         finish('Live test timed out')
 
+    window.collection_process.finished.connect(inspected)
     window.process.finished.connect(completed)
     QTimer.singleShot(500, start_case)
     QTimer.singleShot(120000, timeout)

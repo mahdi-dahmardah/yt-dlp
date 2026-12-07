@@ -27,15 +27,15 @@ class TestDesktopValidation(unittest.TestCase):
         for url in ('', 'not a url', 'file:///etc/passwd', 'https://[broken'):
             with self.subTest(url=url):
                 self.window.url.setText(url)
-                self.window.start_download()
+                self.window.submit_dialog(start=True)
                 self.assertFalse(self.window.busy)
                 self.assertIn('لینک معتبر', self.window.status.text())
-                self.assertTrue(self.window.start_button.isEnabled())
+                self.assertTrue(self.window.fetch_button.isEnabled())
 
     def test_missing_ffmpeg_has_actionable_message(self):
         self.window.url.setText('https://www.youtube.com/watch?v=example')
         with patch('yt_dlp_gui.app.shutil.which', return_value=None):
-            self.window.start_download()
+            self.window.submit_dialog(start=True)
         self.assertFalse(self.window.busy)
         self.assertIn('FFmpeg', self.window.status.text())
 
@@ -46,7 +46,7 @@ class TestDesktopValidation(unittest.TestCase):
             self.window.url.setText('https://www.youtube.com/watch?v=example')
             self.window.folder.setText(os.fspath(target))
             with patch('yt_dlp_gui.app.shutil.which', return_value='/usr/bin/tool'):
-                self.window.start_download()
+                self.window.submit_dialog(start=True)
             self.assertFalse(self.window.busy)
             self.assertIn('قابل نوشتن نیست', self.window.status.text())
             self.assertEqual(target.read_text(), 'keep me')

@@ -108,10 +108,11 @@ uses an isolated queue and saves its report, screenshot, and videos under
 interrupted HTTP download resumes using a Range request and that one failed
 item does not block later jobs.
 
-Choose Single video, Playlist, or Channel. For collections, fetch the list first,
-select all or individual videos, and click Add to queue to save without starting,
-or Start download to add and start. Start / resume queue processes pending items
-one at a time. Failed items remain visible and can be retried explicitly; they do
+From Downloads, open Add download, paste a video, playlist, or channel link and
+click Inspect link. Select the videos, quality and destination, then choose
+Add to queue only or Add and start. The Downloads page shows progress and lets
+you filter by status. Open a row's details to see its folder or error, or remove
+the entry from the queue. Failed items can be retried individually and do
 not block later downloads. Stop queue and closing the window preserve unfinished
 items. Without an enabled schedule, resuming requires clicking Start / resume
 queue. With a schedule enabled, the background service resumes pending items

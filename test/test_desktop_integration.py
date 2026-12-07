@@ -57,7 +57,6 @@ class TestQueueInterface(unittest.TestCase):
 
     def test_selection_settings_and_pending_queue_survive_window_restart(self):
         window = self.window
-        window.source_type.setCurrentIndex(window.source_type.findData('playlist'))
         window.url.setText('https://www.youtube.com/playlist?list=test')
         window.quality.setCurrentIndex(window.quality.findData(720))
         for index in range(3):
@@ -92,6 +91,30 @@ class TestQueueInterface(unittest.TestCase):
         self.assertTrue(self.window.schedule_enabled.isChecked())
         self.assertEqual(self.window.schedule_start.time().toString('HH:mm'), '23:00')
         self.assertEqual(self.window.schedule_end.time().toString('HH:mm'), '06:00')
+
+    def test_editing_inspected_link_discards_the_previous_playlist(self):
+        window = self.window
+        window.url.setText('https://www.youtube.com/playlist?list=first')
+        window.parse_collection_line(json.dumps({'url': 'https://youtu.be/first', 'title': 'First'}))
+        window.finish_inspection()
+        self.assertTrue(window.add_button.isEnabled())
+        window.url.setText('https://www.youtube.com/playlist?list=second')
+        self.assertFalse(window.add_button.isEnabled())
+        self.assertFalse(window.add_to_queue())
+        self.assertFalse(window.store.jobs())
+
+    def test_failed_filter_and_row_retry_only_change_selected_item(self):
+        window = self.window
+        window.store.add([{'url': f'https://youtu.be/{i}'} for i in range(3)], self.directory, 720)
+        first, second, pending = window.store.jobs()
+        for job in (first, second):
+            window.store.update(job['id'], 'failed', error='Offline')
+        window.refresh_queue()
+        next(control for control in window.queue_view.filters.buttons() if control.text() == 'ناموفق').click()
+        self.assertEqual(window.queue_view.rows_layout.count(), 3)  # Two rows and the stretch
+        window.queue_view.retry.emit(first['id'])
+        self.assertEqual(window.queue_view.rows_layout.count(), 2)
+        self.assertEqual([job['status'] for job in window.store.jobs()], ['pending', 'failed', 'pending'])
 
     def test_stop_pauses_only_this_night(self):
         window = self.window

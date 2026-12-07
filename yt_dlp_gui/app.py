@@ -11,16 +11,21 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import QDate, QLockFile, QProcess, Qt, QTime, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QFileDialog, QGroupBox, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton,
-    QScrollArea, QTabWidget, QTableWidget, QTableWidgetItem, QTimeEdit, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDateEdit, QDialog,
+    QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLineEdit, QMessageBox, QProgressBar,
+    QScrollArea, QStackedWidget, QTableWidget, QTableWidgetItem, QTimeEdit,
+    QVBoxLayout, QWidget,
 )
+
+from yt_dlp.utils import format_bytes
 
 from .downloads import QueueLease, download_command, runtime_args
 from .queue import QueueStore, collection_entry
+from .queue_view import QueueView, button, label
 from .schedule import Schedule
+from .theme import desktop_style
 
 
 def data_directory():
@@ -53,7 +58,6 @@ class DownloadWindow(QWidget):
         self._closing = False
         self.entries = []
         self.entry_urls = set()
-        self.collection_error = ''
         self.collection_cancelled = False
         self.output_file = None
         self.last_error = ''
@@ -62,134 +66,14 @@ class DownloadWindow(QWidget):
         self._collection_decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
         self._collection_stderr = ''
 
-        self.setWindowTitle('دانلود ویدئو و مجموعه')
+        self.setWindowTitle('دانلودر')
+        self.setObjectName('downloader')
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        self.resize(850, 820)
-        root_layout = QVBoxLayout(self)
-        self.tabs = QTabWidget()
-        root_layout.addWidget(self.tabs)
-        download_page = QWidget()
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(download_page)
-        self.tabs.addTab(scroll, 'دانلود و صف')
-        layout = QVBoxLayout(download_page)
-        layout.setContentsMargins(22, 18, 22, 18)
-        layout.setSpacing(10)
-        heading = QLabel('دانلود ویدئو و مجموعه')
-        heading.setStyleSheet('font-size: 23px; font-weight: bold')
-        layout.addWidget(heading)
-        source_row = QHBoxLayout()
-        self.source_type = QComboBox()
-        self.source_type.addItem('یک ویدئو', 'single')
-        self.source_type.addItem('پلی‌لیست', 'playlist')
-        self.source_type.addItem('کانال', 'channel')
-        source_row.addWidget(QLabel('نوع دانلود'))
-        source_row.addWidget(self.source_type, 1)
-        layout.addLayout(source_row)
-        self.url = QLineEdit()
-        self.url.setPlaceholderText('https://www.youtube.com/…')
-        self.url.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
-        self.url.setClearButtonEnabled(True)
-        layout.addWidget(self.url)
-
-        folder_row = QHBoxLayout()
-        self.folder = QLineEdit(str(Path.home() / 'Downloads'))
-        self.folder.setReadOnly(True)
-        self.folder.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
-        self.choose_folder = QPushButton('انتخاب پوشه')
-        self.choose_folder.clicked.connect(self.select_folder)
-        folder_row.addWidget(self.folder, 1)
-        folder_row.addWidget(self.choose_folder)
-        layout.addLayout(folder_row)
-        quality_row = QHBoxLayout()
-        quality_row.addWidget(QLabel('کیفیت ویدئو'))
-        self.quality = QComboBox()
-        self.quality.addItem('خودکار — بهترین کیفیت', None)
-        for height in (144, 240, 360, 480, 720, 1080, 1440, 2160):
-            self.quality.addItem(f'حداکثر \u2066{height}p\u2069', height)
-        quality_row.addWidget(self.quality, 1)
-        layout.addLayout(quality_row)
-        quality_note = QLabel('اگر کیفیت انتخاب‌شده موجود نباشد، بهترین کیفیت پایین‌تر دانلود می‌شود.')
-        quality_note.setWordWrap(True)
-        layout.addWidget(quality_note)
-
-        self.collection_panel = QWidget()
-        collection_layout = QVBoxLayout(self.collection_panel)
-        collection_layout.setContentsMargins(0, 0, 0, 0)
-        collection_controls = QHBoxLayout()
-        self.fetch_button = QPushButton('دریافت فهرست ویدئوها')
-        self.fetch_button.clicked.connect(self.fetch_collection)
-        self.select_all = QPushButton('انتخاب همه')
-        self.select_none = QPushButton('لغو انتخاب همه')
-        self.select_all.clicked.connect(lambda: self.check_entries(True))
-        self.select_none.clicked.connect(lambda: self.check_entries(False))
-        for button in (self.fetch_button, self.select_all, self.select_none):
-            collection_controls.addWidget(button)
-        collection_layout.addLayout(collection_controls)
-        self.preview = QTableWidget(0, 3)
-        self.preview.setHorizontalHeaderLabels(['انتخاب', 'عنوان ویدئو', 'مدت'])
-        self.preview.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.preview.setColumnWidth(0, 65)
-        self.preview.setColumnWidth(2, 75)
-        self.preview.setMaximumHeight(170)
-        self.preview.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        collection_layout.addWidget(self.preview)
-        self.collection_count = QLabel('ابتدا فهرست را دریافت کنید؛ هنوز چیزی دانلود نمی‌شود.')
-        collection_layout.addWidget(self.collection_count)
-        layout.addWidget(self.collection_panel)
-        self.collection_panel.hide()
-
-        add_row = QHBoxLayout()
-        self.add_button = QPushButton('افزودن به صف')
-        self.add_button.clicked.connect(self.add_to_queue)
-        self.start_button = QPushButton('شروع دانلود')
-        self.start_button.setMinimumHeight(38)
-        self.start_button.clicked.connect(self.start_download)
-        add_row.addWidget(self.add_button)
-        add_row.addWidget(self.start_button)
-        layout.addLayout(add_row)
-        self.url.returnPressed.connect(self.start_download)
-
-        self.queue_summary = QLabel()
-        layout.addWidget(self.queue_summary)
-        self.queue_table = QTableWidget(0, 4)
-        self.queue_table.setHorizontalHeaderLabels(['عنوان', 'کیفیت', 'وضعیت', 'مجموعه'])
-        self.queue_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.queue_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.queue_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.queue_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.queue_table.setMinimumHeight(140)
-        layout.addWidget(self.queue_table, 1)
-        queue_controls = QHBoxLayout()
-        self.run_button = QPushButton('شروع / ادامهٔ صف')
-        self.stop_button = QPushButton('توقف صف')
-        self.retry_button = QPushButton('تلاش دوبارهٔ ناموفق‌ها')
-        self.remove_button = QPushButton('حذف موارد انتخاب‌شده')
-        self.run_button.clicked.connect(self.run_queue)
-        self.stop_button.clicked.connect(self.stop_queue)
-        self.retry_button.clicked.connect(self.retry_failed)
-        self.remove_button.clicked.connect(self.remove_selected)
-        for button in (self.run_button, self.stop_button, self.retry_button, self.remove_button):
-            queue_controls.addWidget(button)
-        layout.addLayout(queue_controls)
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        layout.addWidget(self.progress)
-        self.status = QLabel('صف ذخیره شده است؛ برای ادامه، دکمهٔ شروع صف را بزنید.')
-        self.status.setWordWrap(True)
-        self.status.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(self.status)
-        self.open_folder = QPushButton('بازکردن پوشهٔ دانلود')
-        self.open_folder.setEnabled(False)
-        self.open_folder.clicked.connect(self.show_download_folder)
-        layout.addWidget(self.open_folder)
-        schedule_page = QWidget()
-        schedule_layout = QVBoxLayout(schedule_page)
-        self.build_schedule_panel(schedule_layout)
-        schedule_layout.addStretch()
-        self.tabs.addTab(schedule_page, 'زمان‌بندی شبانه')
+        self.resize(940, 690)
+        self.setMinimumSize(710, 480)
+        self.setStyleSheet(desktop_style())
+        self.build_workspace()
+        self.build_add_dialog()
 
         self.process = QProcess(self)
         if sys.platform.startswith('linux'):
@@ -203,7 +87,6 @@ class DownloadWindow(QWidget):
         self.collection_process.readyReadStandardError.connect(self.read_collection_error)
         self.collection_process.finished.connect(self.collection_finished)
         self.collection_process.errorOccurred.connect(self.collection_process_error)
-        self.source_type.currentIndexChanged.connect(self.source_changed)
         self.url.textChanged.connect(self.clear_preview)
         self.refresh_queue()
         self.set_busy(False)
@@ -212,24 +95,251 @@ class DownloadWindow(QWidget):
         self.poll_timer.start(1000)
         self.update_schedule_label()
 
+    def build_workspace(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        header = QFrame()
+        header.setObjectName('header')
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(20, 12, 20, 12)
+        mark = label('↓', 'tile')
+        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        mark.setFixedSize(32, 32)
+        header_layout.addWidget(mark)
+        header_layout.addWidget(label('دانلودر', 'brand'))
+        header_layout.addStretch()
+        root.addWidget(header)
+
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        sidebar = QFrame()
+        sidebar.setObjectName('sidebar')
+        sidebar.setFixedWidth(170)
+        navigation = QVBoxLayout(sidebar)
+        navigation.setContentsMargins(12, 18, 12, 18)
+        body.addWidget(sidebar)
+        self.pages = QStackedWidget()
+        body.addWidget(self.pages, 1)
+        root.addLayout(body, 1)
+        sections = QButtonGroup(self)
+        self.queue_nav = button('دانلودها', 'nav')
+        self.schedule_nav = button('زمان‌بندی شبانه', 'nav')
+        for index, action in enumerate((self.queue_nav, self.schedule_nav)):
+            action.setCheckable(True)
+            sections.addButton(action)
+            action.clicked.connect(lambda checked, page=index: self.pages.setCurrentIndex(page))
+            navigation.addWidget(action)
+        self.pages.currentChanged.connect(lambda index: sections.buttons()[index].setChecked(True))
+        self.queue_nav.setChecked(True)
+        navigation.addStretch()
+
+        queue_page = QWidget()
+        queue_layout = QVBoxLayout(queue_page)
+        queue_layout.setContentsMargins(23, 20, 23, 17)
+        queue_layout.setSpacing(12)
+        title_row = QHBoxLayout()
+        title_column = QVBoxLayout()
+        title_column.addWidget(label('دانلودهای شما', 'heading'))
+        self.queue_summary = label(role='hint')
+        self.queue_summary.setWordWrap(True)
+        title_column.addWidget(self.queue_summary)
+        title_row.addLayout(title_column, 1)
+        self.new_download = button('افزودن دانلود', 'primary')
+        self.new_download.clicked.connect(self.show_add_dialog)
+        title_row.addWidget(self.new_download, 0, Qt.AlignmentFlag.AlignTop)
+        queue_layout.addLayout(title_row)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setTextVisible(False)
+        self.progress.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        self.progress_label = label(role='hint')
+        self.queue_view = QueueView(self.progress, self.progress_label)
+        self.run_button = self.queue_view.run_button
+        self.stop_button = self.queue_view.stop_button
+        self.run_button.clicked.connect(self.run_queue)
+        self.stop_button.clicked.connect(self.stop_queue)
+        self.queue_view.retry.connect(self.retry_job)
+        self.queue_view.remove.connect(self.remove_job)
+        self.queue_view.open_folder.connect(self.show_download_folder)
+        queue_layout.addWidget(self.queue_view, 1)
+        strip = QFrame()
+        strip.setObjectName('scheduleStrip')
+        strip_layout = QHBoxLayout(strip)
+        self.night_summary = label(role='hint')
+        self.night_summary.setWordWrap(True)
+        strip_layout.addWidget(self.night_summary, 1)
+        edit = button('تنظیم ساعت‌ها', 'details')
+        edit.clicked.connect(lambda: self.pages.setCurrentIndex(1))
+        strip_layout.addWidget(edit)
+        queue_layout.addWidget(strip)
+        self.pages.addWidget(queue_page)
+
+        schedule_page = QWidget()
+        schedule_page.setObjectName('schedulePage')
+        schedule_layout = QVBoxLayout(schedule_page)
+        schedule_layout.setContentsMargins(23, 20, 23, 17)
+        schedule_layout.setSpacing(14)
+        schedule_layout.addWidget(label('دانلود شبانه', 'heading'))
+        schedule_layout.addWidget(label('ساعت‌ها به وقت کابل', 'hint'))
+        self.build_schedule_panel(schedule_layout)
+        schedule_layout.addStretch()
+        schedule_scroll = QScrollArea()
+        schedule_scroll.setWidgetResizable(True)
+        schedule_scroll.setWidget(schedule_page)
+        self.pages.addWidget(schedule_scroll)
+
+        self.status = label(role='hint')
+        self.status.setWordWrap(True)
+        self.status.setContentsMargins(17, 5, 17, 8)
+        root.addWidget(self.status)
+
+    def build_add_dialog(self):
+        self.add_dialog = QDialog(self)
+        self.add_dialog.setObjectName('addDownload')
+        self.add_dialog.setWindowTitle('افزودن دانلود')
+        self.add_dialog.setMinimumWidth(540)
+        self.add_dialog.setStyleSheet(desktop_style())
+        self.add_dialog.rejected.connect(self.cancel_inspection)
+        layout = QVBoxLayout(self.add_dialog)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+        layout.addWidget(label('افزودن دانلود', 'heading'))
+        self.url = QLineEdit()
+        self.url.setPlaceholderText('https://www.youtube.com/…')
+        self.url.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        self.url.setClearButtonEnabled(True)
+        url_label = label('لینک ویدئو، پلی‌لیست یا کانال')
+        url_label.setBuddy(self.url)
+        layout.addWidget(url_label)
+        link_row = QHBoxLayout()
+        link_row.addWidget(self.url, 1)
+        self.fetch_button = button('بررسی لینک', 'primary')
+        self.fetch_button.clicked.connect(self.fetch_collection)
+        self.fetch_button.setAutoDefault(False)
+        self.url.returnPressed.connect(self.fetch_collection)
+        link_row.addWidget(self.fetch_button)
+        layout.addLayout(link_row)
+
+        self.dialog_status = label(role='hint')
+        self.dialog_status.setWordWrap(True)
+        layout.addWidget(self.dialog_status)
+        self.collection_panel = QWidget()
+        result = QVBoxLayout(self.collection_panel)
+        result.setContentsMargins(0, 0, 0, 0)
+        self.inspected_title = label(role='title')
+        self.inspected_title.setWordWrap(True)
+        result.addWidget(self.inspected_title)
+        selection = QHBoxLayout()
+        self.collection_count = label()
+        selection.addWidget(self.collection_count, 1)
+        self.select_all = QCheckBox('همه')
+        self.select_all.clicked.connect(self.check_entries)
+        selection.addWidget(self.select_all)
+        result.addLayout(selection)
+        self.preview = QTableWidget(0, 3)
+        self.preview.setHorizontalHeaderLabels(['انتخاب', 'عنوان ویدئو', 'مدت'])
+        self.preview.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.preview.verticalHeader().hide()
+        self.preview.setColumnWidth(0, 65)
+        self.preview.setColumnWidth(2, 65)
+        self.preview.setMaximumHeight(175)
+        self.preview.setWordWrap(False)
+        self.preview.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.preview.itemChanged.connect(self.update_selection)
+        result.addWidget(self.preview)
+
+        self.quality = QComboBox()
+        self.quality.addItem('بهترین کیفیت موجود', None)
+        for height in (144, 240, 360, 480, 720, 1080, 1440, 2160):
+            self.quality.addItem(f'حداکثر \u2066{height}p\u2069', height)
+        quality_label = label('کیفیت ویدئو')
+        quality_label.setBuddy(self.quality)
+        options = QHBoxLayout()
+        options.addWidget(quality_label)
+        options.addWidget(self.quality, 1)
+        result.addLayout(options)
+        result.addWidget(label('اگر کیفیت انتخاب‌شده موجود نباشد، بهترین کیفیت پایین‌تر دانلود می‌شود.', 'hint'))
+
+        self.folder = QLineEdit(str(Path.home() / 'Downloads'))
+        self.folder.setReadOnly(True)
+        self.folder.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        folder_row = QHBoxLayout()
+        self.choose_folder = button('انتخاب پوشه')
+        self.choose_folder.clicked.connect(self.select_folder)
+        folder_row.addWidget(self.choose_folder)
+        folder_row.addWidget(self.folder, 1)
+        result.addLayout(folder_row)
+        layout.addWidget(self.collection_panel)
+        self.collection_panel.hide()
+
+        actions = QHBoxLayout()
+        cancel = button('بستن')
+        cancel.clicked.connect(self.add_dialog.reject)
+        actions.addWidget(cancel)
+        actions.addStretch()
+        self.add_button = button('فقط افزودن به صف')
+        self.start_button = button('افزودن و شروع', 'primary')
+        self.add_button.clicked.connect(self.submit_dialog)
+        self.start_button.clicked.connect(lambda: self.submit_dialog(start=True))
+        for control in (self.add_button, self.start_button, cancel):
+            control.setAutoDefault(False)
+        actions.addWidget(self.add_button)
+        actions.addWidget(self.start_button)
+        layout.addLayout(actions)
+
+    def show_add_dialog(self):
+        self.url.clear()
+        self.clear_preview()
+        self.dialog_status.clear()
+        self.update_selection()
+        self.add_dialog.adjustSize()
+        self.add_dialog.open()
+        self.url.setFocus()
+
+    def submit_dialog(self, checked=False, *, start=False):
+        if self.add_to_queue():
+            self.add_dialog.accept()
+            self.queue_view.set_filter(None)
+            if start:
+                self.run_queue()
+
+    def cancel_inspection(self):
+        if self.loading:
+            self.collection_cancelled = True
+            self.collection_process.kill()
+
     def build_schedule_panel(self, layout):
         schedule = self.store.schedule()
-        panel = QGroupBox('زمان‌بندی دانلود — به وقت کابل')
+        panel = QFrame()
+        panel.setObjectName('scheduleCard')
         rows = QVBoxLayout(panel)
-        controls = QHBoxLayout()
+        rows.setContentsMargins(18, 18, 18, 18)
+        rows.setSpacing(14)
+        header = QHBoxLayout()
+        header.addWidget(label('دانلود خودکار صف', 'title'), 1)
         self.schedule_enabled = QCheckBox('فعال')
         self.schedule_enabled.setChecked(schedule.enabled)
+        header.addWidget(self.schedule_enabled)
+        rows.addLayout(header)
+        times = QHBoxLayout()
         self.schedule_start = QTimeEdit(QTime.fromString(schedule.start, 'HH:mm'))
         self.schedule_end = QTimeEdit(QTime.fromString(schedule.end, 'HH:mm'))
-        for control in (self.schedule_start, self.schedule_end):
+        for text, control in (('ساعت شروع', self.schedule_start), ('ساعت پایان', self.schedule_end)):
+            field = QVBoxLayout()
+            caption = label(text, 'hint')
+            caption.setBuddy(control)
+            field.addWidget(caption)
             control.setDisplayFormat('HH:mm')
             control.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
-        self.schedule_daily = QCheckBox('هر شب')
+            field.addWidget(control)
+            times.addLayout(field, 1)
+        rows.addLayout(times)
+        self.schedule_daily = QCheckBox('هر شب تکرار شود')
         self.schedule_daily.setChecked(schedule.daily)
-        for widget in (self.schedule_enabled, QLabel('شروع'), self.schedule_start,
-                       QLabel('پایان'), self.schedule_end, self.schedule_daily):
-            controls.addWidget(widget)
-        rows.addLayout(controls)
+        rows.addWidget(self.schedule_daily)
         once_row = QHBoxLayout()
         self.schedule_date = QDateEdit()
         self.schedule_date.setDisplayFormat('yyyy-MM-dd')
@@ -237,21 +347,25 @@ class DownloadWindow(QWidget):
         today = schedule.local(self.clock()).date()
         self.schedule_date.setDate(QDate.fromString(schedule.one_date, 'yyyy-MM-dd') if schedule.one_date
                                    else QDate(today.year, today.month, today.day))
-        self.schedule_date.setEnabled(not schedule.daily)
-        self.schedule_daily.toggled.connect(lambda daily: self.schedule_date.setEnabled(not daily))
-        once_row.addWidget(QLabel('تاریخ شروع برای اجرای یک‌باره'))
-        once_row.addWidget(self.schedule_date)
-        self.save_schedule_button = QPushButton('ذخیرهٔ زمان‌بندی')
-        self.save_schedule_button.clicked.connect(self.save_schedule)
-        once_row.addWidget(self.save_schedule_button)
-        rows.addLayout(once_row)
-        self.schedule_label = QLabel()
+        date_caption = label('تاریخ شروع', 'hint')
+        date_caption.setBuddy(self.schedule_date)
+        once_row.addWidget(date_caption)
+        once_row.addWidget(self.schedule_date, 1)
+        date_row = QWidget()
+        date_row.setLayout(once_row)
+        date_row.setVisible(not schedule.daily)
+        self.schedule_daily.toggled.connect(lambda daily: date_row.setVisible(not daily))
+        rows.addWidget(date_row)
+        self.schedule_label = label(role='accent')
         self.schedule_label.setWordWrap(True)
         rows.addWidget(self.schedule_label)
-        note = QLabel('در ساعت پایان، دانلود ناتمام برای نوبت بعد حفظ می‌شود.\n'
-                      'می‌توانید پنجره را ببندید؛ کامپیوتر روشن بماند. «توقف صف» فقط همین نوبت را متوقف می‌کند.')
+        note = label('در ساعت پایان، دانلود ناتمام برای نوبت بعد حفظ می‌شود. '
+                     'برای دانلود با پنجرهٔ بسته، کامپیوتر باید روشن و بیدار بماند.', 'hint')
         note.setWordWrap(True)
         rows.addWidget(note)
+        self.save_schedule_button = button('ذخیرهٔ زمان‌بندی', 'primary')
+        self.save_schedule_button.clicked.connect(self.save_schedule)
+        rows.addWidget(self.save_schedule_button, 0, Qt.AlignmentFlag.AlignRight)
         layout.addWidget(panel)
 
     def save_schedule(self):
@@ -291,6 +405,12 @@ class DownloadWindow(QWidget):
         else:
             text = 'بازهٔ یک‌باره پایان یافته است.'
         self.schedule_label.setText(text)
+        if schedule.enabled and (active or future):
+            repeat = 'هر شب' if schedule.daily else 'یک نوبت'
+            self.night_summary.setText(
+                f'دانلود شبانه · {repeat} · \u2066{schedule.start}\u2069 تا \u2066{schedule.end}\u2069')
+        else:
+            self.night_summary.setText(text)
 
     def poll_background(self):
         if self._closing:
@@ -298,23 +418,26 @@ class DownloadWindow(QWidget):
         self.update_schedule_label()
         if self.busy and self._manual_schedule_end and self.clock() >= self._manual_schedule_end:
             self.stop_queue(pause_schedule=False)
-        if self.busy or self.loading:
+        if self.busy:
             return
         probe = QueueLease(self.store.path)
         external = False if self.lease.stream else not probe.acquire()
         probe.release()
         if self.store.jobs() != self._last_jobs:
             self.refresh_queue()
+        was_external = self.external_active
+        self.external_active = external
         if external:
-            self.set_busy(True)
             self.progress.setRange(0, 0)
-            self.status.setText('صف در پس‌زمینه در حال دانلود است؛ توقف صف، دانلود را تا نوبت بعد متوقف می‌کند.')
-        elif self.external_active:
+            self.progress_label.setText('دانلود زمان‌بندی‌شده در پس‌زمینه')
+            if not was_external:
+                self.set_busy(True)
+                self.status.setText('صف در پس‌زمینه در حال دانلود است.')
+        elif was_external:
             self.set_busy(False)
             self.progress.setRange(0, 100)
             self.progress.setValue(0)
             self.status.setText('اجرای پس‌زمینه پایان یافت یا متوقف شد؛ وضعیت موارد در صف ذخیره شده است.')
-        self.external_active = external
 
     def reset_buffers(self):
         self._buffers = {'stdout': '', 'stderr': ''}
@@ -328,36 +451,47 @@ class DownloadWindow(QWidget):
     def loading(self):
         return self.collection_process.state() != QProcess.ProcessState.NotRunning
 
-    def source_changed(self):
-        self.collection_panel.setVisible(self.source_type.currentData() != 'single')
-        self.clear_preview()
-
     def clear_preview(self):
         self.entries.clear()
         self.entry_urls.clear()
         self.preview.setRowCount(0)
-        self.collection_count.setText('ابتدا فهرست را دریافت کنید؛ هنوز چیزی دانلود نمی‌شود.')
+        self.collection_panel.hide()
+        self.dialog_status.clear()
+        self.update_selection()
+
+    def update_selection(self):
+        selected = sum(self.preview.item(row, 0).checkState() == Qt.CheckState.Checked
+                       for row in range(self.preview.rowCount()))
+        self.collection_count.setText(f'{selected} از {len(self.entries)} ویدئو انتخاب شده')
+        self.select_all.setChecked(bool(selected) and selected == len(self.entries))
+        ready = bool(selected) and not self.loading
+        self.add_button.setEnabled(ready)
+        self.start_button.setEnabled(ready and not (self.busy or self.queue_running or self.external_active))
+
+    def feedback(self, message):
+        self.status.setText(message)
+        if self.add_dialog.isVisible():
+            self.dialog_status.setText(message)
 
     def select_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, 'محل ذخیرهٔ ویدئو', self.folder.text())
+        folder = QFileDialog.getExistingDirectory(self.add_dialog, 'محل ذخیرهٔ ویدئو', self.folder.text())
         if folder:
             self.folder.setText(folder)
 
     def set_busy(self, busy):
-        for control in (self.start_button, self.add_button, self.choose_folder,
-                        self.url, self.quality, self.source_type, self.fetch_button):
-            control.setEnabled(not busy)
         self.run_button.setEnabled(not busy)
-        self.stop_button.setEnabled(busy or self.queue_running)
-        self.retry_button.setEnabled(not busy)
-        self.remove_button.setEnabled(not busy)
+        running = busy or self.queue_running
+        self.run_button.setVisible(not running)
+        self.stop_button.setVisible(running)
+        self.stop_button.setEnabled(running)
+        self.update_selection()
 
     def validate_input(self):
         if not valid_url(self.url.text().strip()):
-            self.status.setText('لطفاً یک لینک معتبر با http یا https وارد کنید.')
+            self.feedback('لطفاً یک لینک معتبر با http یا https وارد کنید.')
             return False
         if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
-            self.status.setText('برای دانلود و ترکیب صدا و تصویر، FFmpeg باید نصب باشد.')
+            self.feedback('برای دانلود و ترکیب صدا و تصویر، FFmpeg باید نصب باشد.')
             return False
         return self.validate_folder(self.folder.text())
 
@@ -368,25 +502,24 @@ class DownloadWindow(QWidget):
             if not destination.is_dir() or not os.access(destination, os.W_OK):
                 raise OSError('Destination is not writable')
         except OSError:
-            self.status.setText('پوشهٔ انتخاب‌شده قابل نوشتن نیست؛ پوشهٔ دیگری انتخاب کنید.')
+            self.feedback('پوشهٔ انتخاب‌شده قابل نوشتن نیست. پوشهٔ دیگری انتخاب کنید.')
             return False
         return True
 
     def fetch_collection(self):
-        if self.busy or self.loading:
+        if self.loading:
             return
         if not valid_url(self.url.text().strip()):
-            self.status.setText('لطفاً یک لینک معتبر با http یا https وارد کنید.')
+            self.feedback('لطفاً یک لینک معتبر با http یا https وارد کنید.')
             return
         self.clear_preview()
-        self.collection_error = ''
         self.collection_cancelled = False
         self._collection_buffer = ''
         self._collection_stderr = ''
         self._collection_decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
-        self.progress.setRange(0, 0)
-        self.status.setText('در حال دریافت فهرست؛ هنوز ویدئویی دانلود نمی‌شود…')
-        self.set_busy(True)
+        self.dialog_status.setText('در حال بررسی لینک…')
+        self.url.setEnabled(False)
+        self.fetch_button.setEnabled(False)
         args = ['-m', 'yt_dlp', '--ignore-config', '--flat-playlist', '--lazy-playlist',
                 '--dump-json', '--skip-download', '--yes-playlist', '--ignore-errors',
                 '--socket-timeout', '20', '--extractor-retries', '2',
@@ -414,11 +547,12 @@ class DownloadWindow(QWidget):
         check = QTableWidgetItem()
         check.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
         check.setCheckState(Qt.CheckState.Checked)
+        self.preview.blockSignals(True)
         self.preview.setItem(row, 0, check)
         self.preview.setItem(row, 1, QTableWidgetItem(entry['title']))
         duration = entry.get('duration')
         self.preview.setItem(row, 2, QTableWidgetItem(f'{int(duration) // 60}:{int(duration) % 60:02}' if duration else '—'))
-        self.collection_count.setText(f'{len(self.entries)} ویدئو یافت شد؛ موارد دلخواه را انتخاب کنید.')
+        self.preview.blockSignals(False)
 
     def read_collection_error(self):
         self._collection_stderr += bytes(self.collection_process.readAllStandardError()).decode('utf-8', errors='replace')
@@ -430,50 +564,51 @@ class DownloadWindow(QWidget):
             self.parse_collection_line(self._collection_buffer)
             self._collection_buffer = ''
         self.read_collection_error()
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.set_busy(False)
+        self.finish_inspection()
         if self.collection_cancelled:
-            self.status.setText('دریافت فهرست متوقف شد؛ موارد دریافت‌شده قابل انتخاب‌اند.')
-        elif exit_code != 0 or 'ERROR:' in self._collection_stderr:
-            self.status.setText('دریافت فهرست کامل نشد؛ اینترنت و لینک را بررسی کنید. موارد دریافت‌شده قابل انتخاب‌اند.')
-        elif self.entries:
-            self.status.setText('فهرست آماده است؛ انتخاب‌ها را به صف اضافه یا دانلود را شروع کنید.')
+            self.clear_preview()
+        elif not self.entries:
+            self.dialog_status.setText('ویدئوی قابل دریافت یافت نشد. لینک و اتصال اینترنت را بررسی کنید.')
         else:
-            self.status.setText('ویدئوی قابل دریافت یافت نشد؛ لینک و دسترسی به مجموعه را بررسی کنید.')
+            warning = exit_code != 0 or 'ERROR:' in self._collection_stderr
+            self.dialog_status.setText('بخشی از فهرست دریافت نشد. موارد نمایش‌داده‌شده قابل انتخاب‌اند.' if warning else '')
+            first = self.entries[0]
+            self.inspected_title.setText(first['source'] or (first['title'] if len(self.entries) == 1 else 'ویدئوهای مجموعه'))
+            self.collection_panel.show()
+            self.add_dialog.adjustSize()
+
+    def finish_inspection(self):
+        self.url.setEnabled(True)
+        self.fetch_button.setEnabled(True)
+        self.update_selection()
 
     def collection_process_error(self, error):
         if error == QProcess.ProcessError.FailedToStart:
-            self.set_busy(False)
-            self.progress.setRange(0, 100)
-            self.status.setText('اجرای دریافت فهرست ممکن نشد.')
+            self.finish_inspection()
+            self.feedback('بررسی لینک ممکن نشد.')
 
     def check_entries(self, checked):
+        self.preview.blockSignals(True)
         for row in range(self.preview.rowCount()):
             self.preview.item(row, 0).setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        self.preview.blockSignals(False)
+        self.update_selection()
 
     def add_to_queue(self):
-        if self.busy or self.loading or self.external_active or not self.validate_input():
+        if self.loading or not self.validate_input():
             return False
-        if self.source_type.currentData() == 'single':
-            entries = [{'url': self.url.text().strip(), 'title': self.url.text().strip()}]
-        else:
-            entries = [entry for row, entry in enumerate(self.entries)
-                       if self.preview.item(row, 0).checkState() == Qt.CheckState.Checked]
-            if not entries:
-                self.status.setText('ابتدا فهرست را دریافت و دست‌کم یک ویدئو انتخاب کنید.')
-                return False
+        entries = [entry for row, entry in enumerate(self.entries)
+                   if self.preview.item(row, 0).checkState() == Qt.CheckState.Checked]
+        if not entries:
+            self.feedback('ابتدا لینک را بررسی کنید و دست‌کم یک ویدئو انتخاب کنید.')
+            return False
         added = self.store.add(entries, self.folder.text(), self.quality.currentData())
         self.refresh_queue()
-        self.status.setText(f'{added} مورد به صف ذخیره‌شونده اضافه شد؛ {len(entries) - added} مورد تکراری بود.')
+        self.feedback(f'{added} مورد به صف اضافه شد. {len(entries) - added} مورد تکراری بود.')
         return added > 0
 
-    def start_download(self):
-        if self.add_to_queue():
-            self.run_queue()
-
     def run_queue(self):
-        if self.busy or self.loading or self._closing:
+        if self.busy or self.queue_running or self._closing:
             return
         if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
             self.status.setText('برای اجرای صف، FFmpeg باید نصب باشد.')
@@ -508,8 +643,8 @@ class DownloadWindow(QWidget):
             self.refresh_queue()
             QTimer.singleShot(0, self.start_next)
             return
-        self.open_folder.setEnabled(False)
         self.progress.setRange(0, 0)
+        self.progress_label.setText('در حال آماده‌سازی…')
         self.status.setText(f'در حال دریافت: {job["title"]}')
         command = download_command(job)
         self.set_busy(True)
@@ -531,14 +666,18 @@ class DownloadWindow(QWidget):
                 data = json.loads(line.removeprefix('GUI_PROGRESS '))
                 if data.get('status') == 'finished':
                     self.progress.setRange(0, 0)
-                    self.status.setText('در حال آماده‌سازی فایل نهایی…')
+                    self.progress_label.setText('در حال آماده‌سازی فایل نهایی…')
                     return
                 total = data.get('total_bytes') or data.get('total_bytes_estimate')
                 if total:
-                    percent = max(0, min(100, int(100 * data.get('downloaded_bytes', 0) / total)))
+                    downloaded = data.get('downloaded_bytes') or 0
+                    percent = max(0, min(100, int(100 * downloaded / total)))
                     self.progress.setRange(0, 100)
                     self.progress.setValue(percent)
-                self.status.setText('در حال دانلود…')
+                    eta = data.get('eta')
+                    remaining = f'  ·  حدود {eta} ثانیه باقی‌مانده' if isinstance(eta, int) else ''
+                    self.progress_label.setText(
+                        f'{percent}٪  ·  {format_bytes(downloaded)} از {format_bytes(total)}{remaining}')
             elif line.startswith('GUI_TITLE '):
                 title = json.loads(line.removeprefix('GUI_TITLE '))
                 self.status.setText(f'در حال دانلود: {title}')
@@ -568,7 +707,6 @@ class DownloadWindow(QWidget):
                 self.store.update(job['id'], 'completed', output_file=self.output_file)
             self.progress.setValue(100)
             self.status.setText(f'دانلود کامل شد: {self.output_file.name}')
-            self.open_folder.setEnabled(True)
         else:
             detail = self.last_error or 'اتصال اینترنت و لینک را بررسی و دوباره تلاش کنید.'
             if job:
@@ -592,10 +730,6 @@ class DownloadWindow(QWidget):
             active = schedule.active_window(self.clock())
             if active:
                 self.store.save_schedule(replace(schedule, paused_until=active[1].isoformat()))
-        if self.loading:
-            self.collection_cancelled = True
-            self.collection_process.kill()
-            self.collection_process.waitForFinished(2000)
         if self.busy:
             self.stopping = True
             pid = self.process.processId()
@@ -615,51 +749,37 @@ class DownloadWindow(QWidget):
                 self.process.kill()
                 self.process.waitForFinished(1500)
         self.lease.release()
-        self.set_busy(False)
+        self.set_busy(self.external_active)
 
     def refresh_queue(self):
         jobs = self.store.jobs()
         self._last_jobs = jobs
-        labels = {'pending': 'در انتظار', 'downloading': 'در حال دانلود',
-                  'completed': 'کامل‌شده', 'failed': 'ناموفق'}
-        self.queue_table.setRowCount(len(jobs))
-        for row, job in enumerate(jobs):
-            title = QTableWidgetItem(job['title'])
-            title.setData(Qt.ItemDataRole.UserRole, job['id'])
-            self.queue_table.setItem(row, 0, title)
-            self.queue_table.setItem(row, 1, QTableWidgetItem(f"{job['height']}p" if job['height'] else 'خودکار'))
-            state = QTableWidgetItem(labels[job['status']])
-            state.setToolTip(job['error'] or job['output_file'] or job['destination'])
-            self.queue_table.setItem(row, 2, state)
-            self.queue_table.setItem(row, 3, QTableWidgetItem(job['source']))
-        counts = {status: sum(job['status'] == status for job in jobs) for status in labels}
+        counts = self.queue_view.render(jobs)
+        self.queue_nav.setText(f'دانلودها  ({len(jobs)})')
         self.queue_summary.setText(
-            f"صف ذخیره‌شده: {len(jobs)} مورد  |  در انتظار: {counts['pending']}  |  "
-            f"کامل: {counts['completed']}  |  ناموفق: {counts['failed']}")
+            f"{counts['downloading']} در حال دانلود  ·  {counts['pending']} در انتظار  ·  "
+            f"{counts['completed']} کامل‌شده  ·  {counts['failed']} ناموفق")
 
-    def retry_failed(self):
-        if self.busy or self.loading:
-            return
-        count = self.store.retry_failed()
-        self.refresh_queue()
-        self.status.setText(f'{count} مورد برای تلاش دوباره آماده شد؛ شروع صف را بزنید.')
+    def retry_job(self, job_id):
+        if self.store.retry_failed(job_id):
+            self.refresh_queue()
+            self.status.setText('ویدئو برای تلاش دوباره به صف برگشت.')
 
-    def remove_selected(self):
-        if self.busy or self.loading:
-            return
-        ids = [self.queue_table.item(index.row(), 0).data(Qt.ItemDataRole.UserRole)
-               for index in self.queue_table.selectionModel().selectedRows()]
-        self.store.remove(ids)
+    def remove_job(self, job_id):
+        self.store.remove([job_id])
         self.refresh_queue()
 
-    def show_download_folder(self):
-        folder = self.output_file.parent if self.output_file else Path(self.folder.text())
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+    def show_download_folder(self, folder):
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(folder)):
+            self.status.setText('بازکردن پوشهٔ دانلود ممکن نشد.')
 
     def closeEvent(self, event):
         if not self._closing:
             self._closing = True
             self.poll_timer.stop()
+            self.cancel_inspection()
+            if self.loading:
+                self.collection_process.waitForFinished(2000)
             self.stop_queue(pause_schedule=False)
             self.store.close()
         event.accept()
@@ -667,7 +787,9 @@ class DownloadWindow(QWidget):
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName('دانلود ویدئو')
+    app.setApplicationName('دانلودر')
+    if 'DejaVu Sans' in QFontDatabase.families():
+        app.setFont(QFont('DejaVu Sans', 10))
     directory = data_directory()
     directory.mkdir(parents=True, exist_ok=True)
     lock = QLockFile(str(directory / 'queue.lock'))

@@ -103,9 +103,12 @@ class QueueStore:
             self.db.execute('UPDATE jobs SET status=?, output_file=?, error=? WHERE id=?',
                             (status, str(output_file) if output_file else None, error, job_id))
 
-    def retry_failed(self):
+    def retry_failed(self, job_id=None):
+        query = "UPDATE jobs SET status='pending', error='' WHERE status='failed'"
         with self.db:
-            return self.db.execute("UPDATE jobs SET status='pending', error='' WHERE status='failed'").rowcount
+            if job_id is not None:
+                return self.db.execute(query + ' AND id=?', (job_id,)).rowcount
+            return self.db.execute(query).rowcount
 
     def remove(self, ids):
         with self.db:
