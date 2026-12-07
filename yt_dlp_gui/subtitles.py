@@ -4,6 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 
 LANGUAGE_CODE = re.compile(r'[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{1,8})*', re.ASCII)
@@ -51,11 +52,34 @@ def text_tracks(info, field):
     }
 
 
+def automatic_tracks(info):
+    """Group translated YouTube captions by the language the user will read."""
+    grouped = {}
+    priorities = {}
+    for code, tracks in text_tracks(info, 'automatic_captions').items():
+        if not tracks:
+            continue
+        language, priority = code, 0
+        if '-' in code:
+            params = parse_qs(urlsplit(tracks[0].get('url') or '').query)
+            source = params.get('lang', [''])[0]
+            target = params.get('tlang', [''])[0]
+            if source and target.lower() == code.lower() and code.lower().endswith('-' + source.lower()):
+                language = code[:-len(source) - 1]
+                if not valid_language(language):
+                    continue
+                priority = 1 if source.lower() == 'en' else 2
+        key = language.lower()
+        if key not in priorities or priority < priorities[key]:
+            grouped[key], priorities[key] = tracks, priority
+    return grouped
+
+
 def subtitle_catalog(info):
     """Return language codes and user-facing names without retaining track URLs."""
     available = {}
-    for field, automatic in (('automatic_captions', True), ('subtitles', False)):
-        for code, tracks in text_tracks(info, field).items():
+    for catalogue, automatic in ((automatic_tracks(info), True), (text_tracks(info, 'subtitles'), False)):
+        for code, tracks in catalogue.items():
             if tracks:
                 available[code.lower()] = (tracks[0].get('name', ''), automatic)
     return available
@@ -63,7 +87,7 @@ def subtitle_catalog(info):
 
 def selected_tracks(info, options):
     ready = text_tracks(info, 'subtitles')
-    automatic = text_tracks(info, 'automatic_captions') if options.automatic else {}
+    automatic = automatic_tracks(info) if options.automatic else {}
     selected = {}
     for language in options.languages:
         for catalogue in (ready, automatic):

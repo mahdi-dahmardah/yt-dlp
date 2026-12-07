@@ -26,6 +26,8 @@ from .downloads import QueueLease, download_command, runtime_args
 from .queue import QueueStore, collection_entry
 from .queue_view import QueueView, button, label
 from .schedule import Schedule
+from .subtitle_view import SubtitleView
+from .subtitles import SubtitleOptions, subtitle_catalog
 from .theme import desktop_style
 
 
@@ -61,6 +63,7 @@ class DownloadWindow(QWidget):
         self.entry_urls = set()
         self.collection_cancelled = False
         self.output_file = None
+        self.subtitle_files = []
         self.last_error = ''
         self.reset_buffers()
         self._collection_buffer = ''
@@ -209,7 +212,15 @@ class DownloadWindow(QWidget):
         self.add_dialog.setMinimumWidth(540)
         self.add_dialog.setStyleSheet(desktop_style())
         self.add_dialog.rejected.connect(self.cancel_inspection)
-        layout = QVBoxLayout(self.add_dialog)
+        dialog_layout = QVBoxLayout(self.add_dialog)
+        dialog_layout.setContentsMargins(0, 0, 0, 10)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        self.add_content = QWidget()
+        self.add_content.setObjectName('queueRows')
+        scroll.setWidget(self.add_content)
+        dialog_layout.addWidget(scroll, 1)
+        layout = QVBoxLayout(self.add_content)
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(12)
         layout.addWidget(label('افزودن دانلود', 'heading'))
@@ -238,13 +249,15 @@ class DownloadWindow(QWidget):
         self.inspected_title = label(role='title')
         self.inspected_title.setWordWrap(True)
         result.addWidget(self.inspected_title)
-        selection = QHBoxLayout()
+        self.selection_controls = QWidget()
+        selection = QHBoxLayout(self.selection_controls)
+        selection.setContentsMargins(0, 0, 0, 0)
         self.collection_count = label()
         selection.addWidget(self.collection_count, 1)
         self.select_all = QCheckBox('همه')
         self.select_all.clicked.connect(self.check_entries)
         selection.addWidget(self.select_all)
-        result.addLayout(selection)
+        result.addWidget(self.selection_controls)
         self.preview = QTableWidget(0, 3)
         self.preview.setHorizontalHeaderLabels(['انتخاب', 'عنوان ویدئو', 'مدت'])
         self.preview.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
@@ -263,21 +276,32 @@ class DownloadWindow(QWidget):
             self.quality.addItem(f'حداکثر \u2066{height}p\u2069', height)
         quality_label = label('کیفیت ویدئو')
         quality_label.setBuddy(self.quality)
-        options = QHBoxLayout()
-        options.addWidget(quality_label)
-        options.addWidget(self.quality, 1)
-        result.addLayout(options)
-        result.addWidget(label('اگر کیفیت انتخاب‌شده موجود نباشد، بهترین کیفیت پایین‌تر دانلود می‌شود.', 'hint'))
+        self.quality.setToolTip('اگر کیفیت انتخاب‌شده موجود نباشد، بهترین کیفیت پایین‌تر دانلود می‌شود.')
+        fields = QHBoxLayout()
+        quality_field = QVBoxLayout()
+        quality_field.addWidget(quality_label)
+        quality_field.addWidget(self.quality)
+        fields.addLayout(quality_field, 1)
 
         self.folder = QLineEdit(str(Path.home() / 'Downloads'))
         self.folder.setReadOnly(True)
         self.folder.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        folder_field = QVBoxLayout()
+        folder_label = label('پوشهٔ ذخیره')
+        folder_label.setBuddy(self.folder)
+        folder_field.addWidget(folder_label)
         folder_row = QHBoxLayout()
         self.choose_folder = button('انتخاب پوشه')
         self.choose_folder.clicked.connect(self.select_folder)
         folder_row.addWidget(self.choose_folder)
         folder_row.addWidget(self.folder, 1)
-        result.addLayout(folder_row)
+        folder_field.addLayout(folder_row)
+        fields.addLayout(folder_field, 2)
+        result.addLayout(fields)
+        self.subtitle_view = SubtitleView()
+        result.addWidget(self.subtitle_view)
+        self.subtitle_view.options_changed.connect(self.update_selection)
+        self.subtitle_view.layout_changed.connect(self.resize_add_dialog)
         layout.addWidget(self.collection_panel)
         self.collection_panel.hide()
 
@@ -294,14 +318,21 @@ class DownloadWindow(QWidget):
             control.setAutoDefault(False)
         actions.addWidget(self.add_button)
         actions.addWidget(self.start_button)
-        layout.addLayout(actions)
+        actions.setContentsMargins(20, 0, 20, 0)
+        dialog_layout.addLayout(actions)
+
+    def resize_add_dialog(self):
+        self.add_content.layout().activate()
+        available = self.add_dialog.screen().availableGeometry()
+        height = min(self.add_content.sizeHint().height() + 58, max(300, available.height() - 68))
+        self.add_dialog.resize(max(560, self.add_dialog.width()), height)
 
     def show_add_dialog(self):
         self.url.clear()
         self.clear_preview()
         self.dialog_status.clear()
         self.update_selection()
-        self.add_dialog.adjustSize()
+        self.resize_add_dialog()
         self.add_dialog.open()
         self.url.setFocus()
 
@@ -463,6 +494,9 @@ class DownloadWindow(QWidget):
         self.entry_urls.clear()
         self.preview.setRowCount(0)
         self.collection_panel.hide()
+        self.subtitle_view.enabled.setChecked(False)
+        self.subtitle_view.automatic.setChecked(False)
+        self.subtitle_view.set_catalogue({})
         self.dialog_status.clear()
         self.update_selection()
 
@@ -471,7 +505,8 @@ class DownloadWindow(QWidget):
                        for row in range(self.preview.rowCount()))
         self.collection_count.setText(f'{selected} از {len(self.entries)} ویدئو انتخاب شده')
         self.select_all.setChecked(bool(selected) and selected == len(self.entries))
-        ready = bool(selected) and not self.loading
+        subtitle_ready = not self.subtitle_view.enabled.isChecked() or bool(self.subtitle_view.preferences().languages)
+        ready = bool(selected) and not self.loading and subtitle_ready
         self.add_button.setEnabled(ready)
         self.start_button.setEnabled(ready and not (self.busy or self.queue_running or self.external_active))
 
@@ -528,7 +563,7 @@ class DownloadWindow(QWidget):
         self.url.setEnabled(False)
         self.fetch_button.setEnabled(False)
         args = ['-m', 'yt_dlp', '--ignore-config', '--flat-playlist', '--lazy-playlist',
-                '--dump-json', '--skip-download', '--yes-playlist', '--ignore-errors',
+                '--dump-json', '--simulate', '--write-subs', '--write-auto-subs', '--yes-playlist', '--ignore-errors',
                 '--socket-timeout', '20', '--extractor-retries', '2',
                 *runtime_args(), '--', self.url.text().strip()]
         self.collection_process.start(sys.executable, args)
@@ -542,11 +577,14 @@ class DownloadWindow(QWidget):
 
     def parse_collection_line(self, line):
         try:
-            entry = collection_entry(json.loads(line))
+            info = json.loads(line)
+            entry = collection_entry(info)
         except (ValueError, TypeError):
             return
         if not entry or entry['url'] in self.entry_urls:
             return
+        if info.get('_type') in (None, 'video'):
+            entry['subtitle_catalogue'] = subtitle_catalog(info)
         self.entry_urls.add(entry['url'])
         self.entries.append(entry)
         row = self.preview.rowCount()
@@ -580,9 +618,14 @@ class DownloadWindow(QWidget):
             warning = exit_code != 0 or 'ERROR:' in self._collection_stderr
             self.dialog_status.setText('بخشی از فهرست دریافت نشد. موارد نمایش‌داده‌شده قابل انتخاب‌اند.' if warning else '')
             first = self.entries[0]
-            self.inspected_title.setText(first['source'] or (first['title'] if len(self.entries) == 1 else 'ویدئوهای مجموعه'))
+            single = len(self.entries) == 1 and first.get('subtitle_catalogue') is not None
+            self.selection_controls.setVisible(not single)
+            self.preview.setVisible(not single)
+            self.inspected_title.setText(first['title'] if single else (first['source'] or 'ویدئوهای مجموعه'))
+            self.subtitle_view.set_catalogue(first.get('subtitle_catalogue') if single else None)
             self.collection_panel.show()
-            self.add_dialog.adjustSize()
+            self.url.setCursorPosition(0)
+            self.resize_add_dialog()
 
     def finish_inspection(self):
         self.url.setEnabled(True)
@@ -609,7 +652,11 @@ class DownloadWindow(QWidget):
         if not entries:
             self.feedback('ابتدا لینک را بررسی کنید و دست‌کم یک ویدئو انتخاب کنید.')
             return False
-        added = self.store.add(entries, self.folder.text(), self.quality.currentData())
+        preferences = self.subtitle_view.preferences()
+        if self.subtitle_view.enabled.isChecked() and not preferences.languages:
+            self.feedback('برای دانلود زیرنویس دست‌کم یک زبان انتخاب کنید.')
+            return False
+        added = self.store.add(entries, self.folder.text(), self.quality.currentData(), preferences)
         self.refresh_queue()
         self.feedback(f'{added} مورد به صف اضافه شد. {len(entries) - added} مورد تکراری بود.')
         return added > 0
@@ -641,6 +688,7 @@ class DownloadWindow(QWidget):
             return
         job = self.current_job
         self.output_file = None
+        self.subtitle_files = []
         self.last_error = ''
         self.stopping = False
         self.reset_buffers()
@@ -690,6 +738,11 @@ class DownloadWindow(QWidget):
                 self.status.setText(f'در حال دانلود: {title}')
             elif line.startswith('GUI_FILE '):
                 self.output_file = Path(json.loads(line.removeprefix('GUI_FILE ')))
+            elif line == 'GUI_SUBTITLE_STAGE':
+                self.progress.setRange(0, 0)
+                self.progress_label.setText('در حال دریافت زیرنویس…')
+            elif line.startswith('GUI_SUBTITLE_FILES '):
+                self.subtitle_files = json.loads(line.removeprefix('GUI_SUBTITLE_FILES '))
             elif 'ERROR:' in line:
                 self.last_error = line.split('ERROR:', 1)[1].strip()
         except (ValueError, TypeError, ZeroDivisionError):
@@ -711,9 +764,12 @@ class DownloadWindow(QWidget):
             self.status.setText('صف متوقف و ذخیره شد؛ ادامهٔ دانلود از دکمهٔ شروع صف.')
         elif exit_code == 0 and self.output_file and self.output_file.is_file():
             if job:
-                self.store.update(job['id'], 'completed', output_file=self.output_file)
+                self.store.update(job['id'], 'completed', output_file=self.output_file,
+                                  subtitle_files=self.subtitle_files)
             self.progress.setValue(100)
-            self.status.setText(f'دانلود کامل شد: {self.output_file.name}')
+            requested = len(SubtitleOptions.from_job(job).languages) if job else 0
+            subtitles = f' · زیرنویس: {len(self.subtitle_files)} از {requested}' if requested else ''
+            self.status.setText(f'دانلود کامل شد: {self.output_file.name}{subtitles}')
         else:
             detail = self.last_error or 'اتصال اینترنت و لینک را بررسی و دوباره تلاش کنید.'
             if job:

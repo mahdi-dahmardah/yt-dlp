@@ -28,6 +28,13 @@ class TestSubtitleSelection(unittest.TestCase):
                 'automatic_captions': {'en': [{'ext': 'vtt'}], 'en-orig': [{'ext': 'vtt'}]}}
         self.assertEqual(subtitle_catalog(info), {'en': ('English', False)})
 
+    def test_youtube_translation_variants_show_as_one_destination_language(self):
+        french = [{'ext': 'srt', 'url': 'https://example.com/captions?lang=fr&tlang=fa-fr'}]
+        english = [{'ext': 'srt', 'url': 'https://example.com/captions?lang=en&tlang=fa-en'}]
+        info = {'automatic_captions': {'fa-fr': french, 'fa-en': english}}
+        self.assertEqual(subtitle_catalog(info), {'fa': ('', True)})
+        self.assertEqual(selected_tracks(info, SubtitleOptions(('fa',), True)), {'fa': english})
+
     def test_subtitle_filename_does_not_accept_paths_or_regular_expressions(self):
         for code in ('../en', 'en.*', 'en,fa', 'live_chat'):
             with self.subTest(code=code), self.assertRaises(ValueError):
