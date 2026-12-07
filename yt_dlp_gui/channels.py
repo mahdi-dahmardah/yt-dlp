@@ -49,7 +49,7 @@ def fetch_channel(link):
     return channel_snapshot(json.loads(result.stdout))
 
 
-def check_channel(queue, subscription_id, fetch=fetch_channel):
+def check_channel(queue, subscription_id, fetch=fetch_channel, *, scheduled=False):
     channels = ChannelStore(queue)
     lease = QueueLease(queue.path, suffix=f'.channel-{subscription_id}.lock')
     if not lease.acquire():
@@ -66,23 +66,30 @@ def check_channel(queue, subscription_id, fetch=fetch_channel):
         except (OSError, ValueError) as error:
             channels.fail(channel, datetime.now(timezone.utc), str(error))
             return False
-        return channels.record(channel, snapshot, datetime.now(timezone.utc)) is not None
+        now = datetime.now(timezone.utc)
+        if scheduled and not queue.schedule().active_window(now):
+            return False
+        return channels.record(channel, snapshot, now) is not None
     finally:
         lease.release()
 
 
-def check_command(queue_path, subscription_id):
-    return [sys.executable, '-m', 'yt_dlp_gui.channels', str(queue_path), str(subscription_id)]
+def check_command(queue_path, subscription_id, *, scheduled=False):
+    command = [sys.executable, '-m', 'yt_dlp_gui.channels', str(queue_path), str(subscription_id)]
+    if scheduled:
+        command.append('--scheduled')
+    return command
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('queue', type=Path)
     parser.add_argument('subscription', type=int)
+    parser.add_argument('--scheduled', action='store_true')
     args = parser.parse_args()
     queue = QueueStore(args.queue)
     try:
-        checked = check_channel(queue, args.subscription)
+        checked = check_channel(queue, args.subscription, scheduled=args.scheduled)
         return 0 if checked else 1
     finally:
         queue.close()

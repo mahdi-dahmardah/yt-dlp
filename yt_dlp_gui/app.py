@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from yt_dlp.utils import format_bytes
 
+from .channel_view import ChannelView
 from .downloads import QueueLease, download_command, runtime_args
 from .queue import QueueStore, collection_entry
 from .queue_view import QueueView, button, label
@@ -125,12 +126,13 @@ class DownloadWindow(QWidget):
         sections = QButtonGroup(self)
         self.queue_nav = button('دانلودها', 'nav')
         self.schedule_nav = button('زمان‌بندی شبانه', 'nav')
-        for index, action in enumerate((self.queue_nav, self.schedule_nav)):
+        self.channels_nav = button('کانال‌های دنبال‌شده', 'nav')
+        for page, action in ((0, self.queue_nav), (2, self.channels_nav), (1, self.schedule_nav)):
             action.setCheckable(True)
-            sections.addButton(action)
-            action.clicked.connect(lambda checked, page=index: self.pages.setCurrentIndex(page))
+            sections.addButton(action, page)
+            action.clicked.connect(lambda checked, index=page: self.pages.setCurrentIndex(index))
             navigation.addWidget(action)
-        self.pages.currentChanged.connect(lambda index: sections.buttons()[index].setChecked(True))
+        self.pages.currentChanged.connect(lambda index: sections.button(index).setChecked(True))
         self.queue_nav.setChecked(True)
         navigation.addStretch()
 
@@ -190,6 +192,10 @@ class DownloadWindow(QWidget):
         schedule_scroll.setWidgetResizable(True)
         schedule_scroll.setWidget(schedule_page)
         self.pages.addWidget(schedule_scroll)
+        self.channel_view = ChannelView(self.store, self.clock)
+        self.channel_view.schedule_requested.connect(lambda: self.pages.setCurrentIndex(1))
+        self.channel_view.queue_changed.connect(self.refresh_queue)
+        self.pages.addWidget(self.channel_view)
 
         self.status = label(role='hint')
         self.status.setWordWrap(True)
@@ -416,6 +422,7 @@ class DownloadWindow(QWidget):
         if self._closing:
             return
         self.update_schedule_label()
+        self.channel_view.refresh()
         if self.busy and self._manual_schedule_end and self.clock() >= self._manual_schedule_end:
             self.stop_queue(pause_schedule=False)
         if self.busy:
@@ -777,6 +784,7 @@ class DownloadWindow(QWidget):
         if not self._closing:
             self._closing = True
             self.poll_timer.stop()
+            self.channel_view.shutdown()
             self.cancel_inspection()
             if self.loading:
                 self.collection_process.waitForFinished(2000)
