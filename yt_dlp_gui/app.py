@@ -10,16 +10,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QLockFile, QProcess, Qt, QTimer, QUrl
+from PySide6.QtCore import QDate, QLockFile, QProcess, Qt, QTime, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QFileDialog, QHBoxLayout,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QFileDialog, QGroupBox, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QScrollArea, QTabWidget, QTableWidget, QTableWidgetItem, QTimeEdit, QVBoxLayout, QWidget,
 )
 
 from .downloads import QueueLease, download_command, runtime_args
 from .queue import QueueStore, collection_entry
+from .schedule import Schedule
 
 
 def data_directory():
@@ -35,7 +36,7 @@ def valid_url(url):
 
 
 class DownloadWindow(QWidget):
-    def __init__(self, queue_path=None):
+    def __init__(self, queue_path=None, service_installer=None, clock=None):
         super().__init__()
         self.store = QueueStore(queue_path or data_directory() / 'queue.sqlite3')
         self.lease = QueueLease(self.store.path)
@@ -43,6 +44,10 @@ class DownloadWindow(QWidget):
             self.store.recover_interrupted()
             self.lease.release()
         self.queue_running = False
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.service_installer = service_installer
+        self.external_active = False
+        self._manual_schedule_end = None
         self.current_job = None
         self.stopping = False
         self._closing = False
@@ -60,7 +65,15 @@ class DownloadWindow(QWidget):
         self.setWindowTitle('دانلود ویدئو و مجموعه')
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.resize(850, 820)
-        layout = QVBoxLayout(self)
+        root_layout = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        root_layout.addWidget(self.tabs)
+        download_page = QWidget()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(download_page)
+        self.tabs.addTab(scroll, 'دانلود و صف')
+        layout = QVBoxLayout(download_page)
         layout.setContentsMargins(22, 18, 22, 18)
         layout.setSpacing(10)
         heading = QLabel('دانلود ویدئو و مجموعه')
@@ -172,6 +185,11 @@ class DownloadWindow(QWidget):
         self.open_folder.setEnabled(False)
         self.open_folder.clicked.connect(self.show_download_folder)
         layout.addWidget(self.open_folder)
+        schedule_page = QWidget()
+        schedule_layout = QVBoxLayout(schedule_page)
+        self.build_schedule_panel(schedule_layout)
+        schedule_layout.addStretch()
+        self.tabs.addTab(schedule_page, 'زمان‌بندی شبانه')
 
         self.process = QProcess(self)
         if sys.platform.startswith('linux'):
@@ -189,6 +207,109 @@ class DownloadWindow(QWidget):
         self.url.textChanged.connect(self.clear_preview)
         self.refresh_queue()
         self.set_busy(False)
+        self.poll_timer = QTimer(self)
+        self.poll_timer.timeout.connect(self.poll_background)
+        self.poll_timer.start(1000)
+        self.update_schedule_label()
+
+    def build_schedule_panel(self, layout):
+        schedule = self.store.schedule()
+        panel = QGroupBox('زمان‌بندی دانلود — به وقت کابل')
+        rows = QVBoxLayout(panel)
+        controls = QHBoxLayout()
+        self.schedule_enabled = QCheckBox('فعال')
+        self.schedule_enabled.setChecked(schedule.enabled)
+        self.schedule_start = QTimeEdit(QTime.fromString(schedule.start, 'HH:mm'))
+        self.schedule_end = QTimeEdit(QTime.fromString(schedule.end, 'HH:mm'))
+        for control in (self.schedule_start, self.schedule_end):
+            control.setDisplayFormat('HH:mm')
+            control.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        self.schedule_daily = QCheckBox('هر شب')
+        self.schedule_daily.setChecked(schedule.daily)
+        for widget in (self.schedule_enabled, QLabel('شروع'), self.schedule_start,
+                       QLabel('پایان'), self.schedule_end, self.schedule_daily):
+            controls.addWidget(widget)
+        rows.addLayout(controls)
+        once_row = QHBoxLayout()
+        self.schedule_date = QDateEdit()
+        self.schedule_date.setDisplayFormat('yyyy-MM-dd')
+        self.schedule_date.setCalendarPopup(True)
+        today = schedule.local(self.clock()).date()
+        self.schedule_date.setDate(QDate.fromString(schedule.one_date, 'yyyy-MM-dd') if schedule.one_date
+                                   else QDate(today.year, today.month, today.day))
+        self.schedule_date.setEnabled(not schedule.daily)
+        self.schedule_daily.toggled.connect(lambda daily: self.schedule_date.setEnabled(not daily))
+        once_row.addWidget(QLabel('تاریخ شروع برای اجرای یک‌باره'))
+        once_row.addWidget(self.schedule_date)
+        self.save_schedule_button = QPushButton('ذخیرهٔ زمان‌بندی')
+        self.save_schedule_button.clicked.connect(self.save_schedule)
+        once_row.addWidget(self.save_schedule_button)
+        rows.addLayout(once_row)
+        self.schedule_label = QLabel()
+        self.schedule_label.setWordWrap(True)
+        rows.addWidget(self.schedule_label)
+        layout.addWidget(panel)
+
+    def save_schedule(self):
+        try:
+            schedule = Schedule(
+                enabled=self.schedule_enabled.isChecked(), start=self.schedule_start.time().toString('HH:mm'),
+                end=self.schedule_end.time().toString('HH:mm'), daily=self.schedule_daily.isChecked(),
+                one_date=self.schedule_date.date().toString('yyyy-MM-dd'))
+            if schedule.expired(self.clock()):
+                raise ValueError('The selected window has already ended')
+            if schedule.enabled and self.service_installer:
+                self.service_installer(self.store.path)
+            self.store.save_schedule(schedule)
+        except (ValueError, OSError) as error:
+            self.status.setText(f'ذخیره نشد؛ ساعت شروع و پایان باید متفاوت و بازه در آینده باشد.\n{error}')
+            return False
+        except Exception as error:
+            self.status.setText(f'راه‌اندازی اجرای پس‌زمینه ممکن نشد؛ تنظیمات ذخیره نشد.\n{error}')
+            return False
+        self.update_schedule_label()
+        self.status.setText('زمان‌بندی ذخیره شد؛ هنگام روشن‌بودن کامپیوتر، با پنجرهٔ بسته هم اجرا می‌شود.'
+                            if schedule.enabled else 'زمان‌بندی غیرفعال شد.')
+        return True
+
+    def update_schedule_label(self):
+        schedule = self.store.schedule()
+        now = self.clock()
+        active = schedule.active_window(now)
+        future = schedule.next_window(now)
+        if not schedule.enabled:
+            text = 'زمان‌بندی غیرفعال است.'
+        elif active:
+            text = f'بازهٔ دانلود فعال است؛ توقف در {active[1]:%H:%M} به وقت کابل.'
+        elif future:
+            text = f'اجرای بعدی: {future[0]:%Y-%m-%d %H:%M} تا {future[1]:%Y-%m-%d %H:%M} — وقت کابل'
+        else:
+            text = 'بازهٔ یک‌باره پایان یافته است.'
+        self.schedule_label.setText(text)
+
+    def poll_background(self):
+        if self._closing:
+            return
+        self.update_schedule_label()
+        if self.busy and self._manual_schedule_end and self.clock() >= self._manual_schedule_end:
+            self.stop_queue(pause_schedule=False)
+        if self.busy or self.loading:
+            return
+        probe = QueueLease(self.store.path)
+        external = False if self.lease.stream else not probe.acquire()
+        probe.release()
+        if self.store.jobs() != self._last_jobs:
+            self.refresh_queue()
+        if external:
+            self.set_busy(True)
+            self.progress.setRange(0, 0)
+            self.status.setText('صف در پس‌زمینه در حال دانلود است؛ توقف صف، دانلود را تا نوبت بعد متوقف می‌کند.')
+        elif self.external_active:
+            self.set_busy(False)
+            self.progress.setRange(0, 100)
+            self.progress.setValue(0)
+            self.status.setText('اجرای پس‌زمینه پایان یافت یا متوقف شد؛ وضعیت موارد در صف ذخیره شده است.')
+        self.external_active = external
 
     def reset_buffers(self):
         self._buffers = {'stdout': '', 'stderr': ''}
@@ -327,7 +448,7 @@ class DownloadWindow(QWidget):
             self.preview.item(row, 0).setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
 
     def add_to_queue(self):
-        if self.busy or self.loading or not self.validate_input():
+        if self.busy or self.loading or self.external_active or not self.validate_input():
             return False
         if self.source_type.currentData() == 'single':
             entries = [{'url': self.url.text().strip(), 'title': self.url.text().strip()}]
@@ -356,6 +477,8 @@ class DownloadWindow(QWidget):
             self.status.setText('صف در حال اجرای زمان‌بندی‌شده است؛ اجرای هم‌زمان ممکن نیست.')
             return
         self.store.recover_interrupted()
+        active = self.store.schedule().active_window(self.clock())
+        self._manual_schedule_end = active[1] if active else None
         self.queue_running = True
         self.start_next()
 
@@ -461,7 +584,7 @@ class DownloadWindow(QWidget):
         self.queue_running = False
         if pause_schedule:
             schedule = self.store.schedule()
-            active = schedule.active_window(datetime.now(timezone.utc))
+            active = schedule.active_window(self.clock())
             if active:
                 self.store.save_schedule(replace(schedule, paused_until=active[1].isoformat()))
         if self.loading:
@@ -491,6 +614,7 @@ class DownloadWindow(QWidget):
 
     def refresh_queue(self):
         jobs = self.store.jobs()
+        self._last_jobs = jobs
         labels = {'pending': 'در انتظار', 'downloading': 'در حال دانلود',
                   'completed': 'کامل‌شده', 'failed': 'ناموفق'}
         self.queue_table.setRowCount(len(jobs))
@@ -530,6 +654,7 @@ class DownloadWindow(QWidget):
     def closeEvent(self, event):
         if not self._closing:
             self._closing = True
+            self.poll_timer.stop()
             self.stop_queue(pause_schedule=False)
             self.store.close()
         event.accept()
@@ -545,7 +670,8 @@ def main():
         QMessageBox.information(None, 'دانلود ویدئو', 'برنامه از قبل باز است؛ از همان پنجره استفاده کنید.')
         return 1
     try:
-        window = DownloadWindow()
+        from .service import install_user_service
+        window = DownloadWindow(service_installer=install_user_service)
     except (sqlite3.Error, OSError) as error:
         QMessageBox.critical(None, 'خطای صف', f'بازکردن صف ذخیره‌شده ممکن نشد.\n{error}')
         return 1

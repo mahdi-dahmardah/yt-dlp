@@ -8,8 +8,13 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from yt_dlp_gui.downloads import QueueLease
+from yt_dlp_gui.schedule import Schedule
 
 try:
     from PySide6.QtCore import Qt
@@ -74,6 +79,59 @@ class TestQueueInterface(unittest.TestCase):
         self.assertEqual(jobs[0]['source'], 'My playlist')
         self.assertEqual(jobs[0]['status'], 'pending')
         self.assertFalse(self.window.busy)
+
+    def test_schedule_fields_save_and_restore_without_starting_downloads(self):
+        window = self.window
+        window.schedule_enabled.setChecked(True)
+        self.assertTrue(window.schedule_daily.isChecked())
+        self.assertTrue(window.save_schedule())
+        self.assertTrue(window.store.schedule().enabled)
+        self.assertFalse(window.busy)
+        window.close()
+        self.window = self.make_window()
+        self.assertTrue(self.window.schedule_enabled.isChecked())
+        self.assertEqual(self.window.schedule_start.time().toString('HH:mm'), '23:00')
+        self.assertEqual(self.window.schedule_end.time().toString('HH:mm'), '06:00')
+
+    def test_stop_pauses_only_this_night(self):
+        window = self.window
+        window.clock = lambda: datetime(2026, 12, 8, 1, 0, tzinfo=ZoneInfo('Asia/Kabul'))
+        window.store.save_schedule(Schedule(enabled=True))
+        window.stop_queue()
+        schedule = window.store.schedule()
+        self.assertTrue(schedule.enabled)
+        self.assertIsNone(schedule.active_window(window.clock()))
+        self.assertEqual(schedule.next_window(window.clock())[0].day, 8)
+
+    def test_opening_gui_does_not_reset_an_active_background_job(self):
+        self.window.store.add([{'url': 'https://example.com/video.mp4'}], self.directory, 360)
+        self.window.store.claim_next()
+        lease = QueueLease(self.path)
+        self.assertTrue(lease.acquire())
+        self.addCleanup(lease.release)
+        self.window.close()
+        self.window = self.make_window()
+        self.assertEqual(self.window.store.jobs()[0]['status'], 'downloading')
+        self.window.poll_background()
+        self.assertTrue(self.window.external_active)
+        self.assertFalse(self.window.run_button.isEnabled())
+        self.assertTrue(self.window.stop_button.isEnabled())
+
+    def test_equal_schedule_times_are_rejected_without_overwriting_saved_settings(self):
+        window = self.window
+        original = window.store.schedule()
+        window.schedule_start.setTime(window.schedule_end.time())
+        self.assertFalse(window.save_schedule())
+        self.assertEqual(window.store.schedule(), original)
+
+    def test_service_failure_does_not_claim_schedule_was_enabled(self):
+        window = self.window
+        def fail_service(path):
+            raise RuntimeError('User service manager is unavailable')
+        window.service_installer = fail_service
+        window.schedule_enabled.setChecked(True)
+        self.assertFalse(window.save_schedule())
+        self.assertFalse(window.store.schedule().enabled)
 
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'Requires FFmpeg')
     def test_interrupted_file_resumes_after_restart_and_queue_continues_after_error(self):
