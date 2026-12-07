@@ -92,7 +92,7 @@ or Node.js. The desktop interface automatically enables Node.js when available.
 Run its input-validation tests with:
 
 ```bash
-QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test.test_desktop test.test_desktop_formats test.test_desktop_queue test.test_desktop_integration test.test_desktop_schedule test.test_desktop_scheduler test.test_desktop_service
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test.test_desktop test.test_desktop_formats test.test_desktop_queue test.test_desktop_integration test.test_desktop_schedule test.test_desktop_scheduler test.test_desktop_service test.test_desktop_channels
 ```
 
 To test real downloads at 360p, 720p, and fallback from unavailable 480p,
@@ -132,7 +132,28 @@ best available lower resolution is selected; videos are never upscaled. If no
 format fits the limit, the download reports an error. Actual resolution is
 included in the filename so different qualities do not reuse the same file.
 It prefers MP4 video and M4A audio when available, with a fallback to other
-formats. Automatic channel monitoring is not included yet.
+formats.
+
+## Follow YouTube channels
+
+Open Followed channels, select Follow channel, and save its YouTube link,
+quality, and download folder. On the first successful check, the default
+records uploads already available and queues only later uploads. Choose
+Existing and future videos to queue current uploads on that first check.
+Check now only adds videos to the queue. To download immediately, start the
+queue from Downloads. Pausing a channel does not remove its queued videos.
+
+With night scheduling enabled, the background worker checks active channels
+at the start of the window before starting queued downloads. It checks again
+each hour during the window, including when the window is closed. A failed
+channel check can retry after 15 minutes without losing its saved history.
+Each channel remembers video IDs even when its completed queue entries are
+removed. Channel following skips live and upcoming broadcasts.
+
+From the project root, run `.venv/bin/python -m devscripts.test_desktop_follow_channels`
+for an opt-in live test. It uses a real YouTube test channel and a temporary
+queue, simulates a new upload by setting an earlier history, and verifies
+that the background worker downloads the real video after the GUI closes.
 
 ## Night scheduling (Ubuntu)
 

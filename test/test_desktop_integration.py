@@ -92,6 +92,24 @@ class TestQueueInterface(unittest.TestCase):
         self.assertEqual(self.window.schedule_start.time().toString('HH:mm'), '23:00')
         self.assertEqual(self.window.schedule_end.time().toString('HH:mm'), '06:00')
 
+    def test_channel_page_saves_defaults_and_can_pause_saved_channel(self):
+        window = self.window
+        window.channels_nav.click()
+        self.assertIs(window.pages.currentWidget(), window.channel_view)
+        view = window.channel_view
+        view.add_channel.click()
+        self.assertTrue(view.future.isChecked())
+        view.link.setText('https://www.youtube.com/@sample')
+        view.folder.setText(str(self.directory))
+        view.save_channel.click()
+        channel, = view.store.all()
+        self.assertFalse(channel['include_existing'])
+        self.assertFalse(window.store.jobs())
+        view.toggle(channel)
+        window.close()
+        self.window = self.make_window()
+        self.assertFalse(self.window.channel_view.store.get(channel['id'])['active'])
+
     def test_editing_inspected_link_discards_the_previous_playlist(self):
         window = self.window
         window.url.setText('https://www.youtube.com/playlist?list=first')

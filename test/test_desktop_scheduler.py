@@ -43,6 +43,24 @@ class TestBackgroundScheduler(unittest.TestCase):
         self.assertIsNone(self.worker.process)
         self.assertEqual(self.worker.store.jobs()[0]['status'], 'pending')
 
+    def test_scans_channels_before_starting_queue_and_stops_scan_at_cutoff(self):
+        self.worker.channels.add('https://www.youtube.com/@sample', self.directory, 360)
+        scanner = [sys.executable, '-c', 'import time; time.sleep(30)']
+        with patch('yt_dlp_gui.scheduler.check_command', return_value=scanner) as check:
+            self.now = self.now.replace(hour=22)
+            self.worker.tick()
+            self.assertIsNone(self.worker.channel_check)
+            self.now = self.now.replace(hour=23)
+            self.worker.tick()
+            check.assert_called_once_with(self.worker.store.path, 1, scheduled=True)
+            self.assertIsNotNone(self.worker.channel_check)
+            self.assertIsNone(self.worker.process)
+            self.assertEqual(self.worker.store.jobs()[0]['status'], 'pending')
+            self.now = self.now.replace(day=8, hour=6)
+            self.worker.tick()
+        self.assertIsNone(self.worker.channel_check)
+        self.assertIsNone(self.worker.channels.get(1)['checked_at'])
+
     def test_completes_in_background_and_saves_history(self):
         output = self.directory / 'finished.mp4'
         code = (f'from pathlib import Path; import json; p=Path({str(output)!r}); '

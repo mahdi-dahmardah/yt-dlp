@@ -11,6 +11,8 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .channel_store import ChannelStore, RETRY_INTERVAL, next_channel_check
+from .channels import check_command
 from .downloads import QueueLease, download_command
 from .queue import QueueStore
 
@@ -18,6 +20,7 @@ from .queue import QueueStore
 class SchedulerWorker:
     def __init__(self, queue_path, clock=None):
         self.store = QueueStore(queue_path)
+        self.channels = ChannelStore(self.store)
         self.lease = QueueLease(queue_path)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.process = None
@@ -25,6 +28,8 @@ class SchedulerWorker:
         self.output_file = None
         self.error = ''
         self.buffer = ''
+        self.channel_check = None
+        self.channel_backoff = {}
 
     def tick(self):
         now = self.clock()
@@ -33,6 +38,7 @@ class SchedulerWorker:
             schedule = replace(schedule, enabled=False)
             self.store.save_schedule(schedule)
         active = schedule.active_window(now)
+        checking_channels = self.tick_channels(schedule, now, active)
         if self.process:
             self.read_output()
             result = self.process.poll()
@@ -49,6 +55,9 @@ class SchedulerWorker:
                 self.store.update(self.job['id'], 'failed', error=self.error or 'Background download failed')
             self.job = None
         if not active:
+            self.lease.release()
+            return
+        if checking_channels:
             self.lease.release()
             return
         if not self.lease.stream:
@@ -70,6 +79,29 @@ class SchedulerWorker:
         except OSError as error:
             self.store.update(self.job['id'], 'failed', error=str(error))
             self.job = None
+
+    def tick_channels(self, schedule, now, active):
+        if self.channel_check and self.channel_check.poll() is None:
+            if active:
+                return True
+            stop_group(self.channel_check)
+            self.channel_backoff.clear()
+        self.channel_check = None
+        if not active:
+            return False
+        for channel in self.channels.all():
+            due = next_channel_check(channel, schedule, now)
+            if due is None or due > now or self.channel_backoff.get(channel['id'], now) > now:
+                continue
+            # A simultaneous manual check or child startup failure should not spin.
+            self.channel_backoff[channel['id']] = now + RETRY_INTERVAL
+            command = check_command(self.store.path, channel['id'], scheduled=True)
+            try:
+                self.channel_check = subprocess.Popen(command, start_new_session=True)
+            except OSError as error:
+                self.channels.fail(channel, now, str(error))
+            return self.channel_check is not None
+        return False
 
     def read_output(self, final=False):
         while True:
@@ -96,18 +128,7 @@ class SchedulerWorker:
 
     def stop_current(self):
         if self.process:
-            pid = self.process.pid
-            try:
-                os.killpg(pid, signal.SIGTERM)
-                self.process.wait(timeout=1.5)
-            except ProcessLookupError:
-                self.process.wait()
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                self.process.wait()
+            stop_group(self.process)
             self.process.stdout.close()
             self.process = None
             self.store.update(self.job['id'], 'pending')
@@ -115,8 +136,24 @@ class SchedulerWorker:
         self.lease.release()
 
     def close(self):
+        if self.channel_check and self.channel_check.poll() is None:
+            stop_group(self.channel_check)
         self.stop_current()
         self.store.close()
+
+
+def stop_group(process):
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=1.5)
+    except ProcessLookupError:
+        process.wait()
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
 
 
 def main():

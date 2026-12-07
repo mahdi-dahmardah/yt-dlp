@@ -64,17 +64,21 @@ class QueueStore:
         self.db.commit()
 
     def add(self, entries, destination, height):
+        with self.db:
+            return self._add(entries, destination, height)
+
+    def _add(self, entries, destination, height):
+        """Insert items within the caller's transaction."""
         destination = str(Path(destination).expanduser().resolve())
         added = 0
-        with self.db:
-            for entry in entries:
-                url = canonical_url(entry['url'])
-                key = json.dumps([url, destination, height])
-                cursor = self.db.execute('''INSERT OR IGNORE INTO jobs
-                    (job_key, url, title, source, destination, height)
-                    VALUES (?, ?, ?, ?, ?, ?)''',
-                    (key, url, entry.get('title') or url, entry.get('source') or '', destination, height))
-                added += cursor.rowcount
+        for entry in entries:
+            url = canonical_url(entry['url'])
+            key = json.dumps([url, destination, height])
+            cursor = self.db.execute('''INSERT OR IGNORE INTO jobs
+                (job_key, url, title, source, destination, height)
+                VALUES (?, ?, ?, ?, ?, ?)''',
+                (key, url, entry.get('title') or url, entry.get('source') or '', destination, height))
+            added += cursor.rowcount
         return added
 
     def jobs(self):
