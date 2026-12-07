@@ -1,4 +1,6 @@
 <!-- MANPAGE: BEGIN EXCLUDED SECTION -->
+**[راهنمای فارسی نصب و استفاده از دانلودر روی اوبونتو](docs/ubuntu-fa.md)**
+
 <div align="center">
 
 [![YT-DLP](https://raw.githubusercontent.com/yt-dlp/yt-dlp/master/.github/banner.svg)](#readme)
