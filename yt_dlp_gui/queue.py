@@ -63,13 +63,16 @@ class QueueStore:
             output_file TEXT, error TEXT NOT NULL DEFAULT '',
             subtitle_options TEXT NOT NULL DEFAULT '{}',
             subtitle_files TEXT NOT NULL DEFAULT '[]',
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            completed_at TEXT
         )''')
         columns = {column['name'] for column in self.db.execute('PRAGMA table_info(jobs)')}
         if 'subtitle_options' not in columns:
             self.db.execute("ALTER TABLE jobs ADD COLUMN subtitle_options TEXT NOT NULL DEFAULT '{}'")
         if 'subtitle_files' not in columns:
             self.db.execute("ALTER TABLE jobs ADD COLUMN subtitle_files TEXT NOT NULL DEFAULT '[]'")
+        if 'completed_at' not in columns:
+            self.db.execute('ALTER TABLE jobs ADD COLUMN completed_at TEXT')
         self.db.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
         self.db.commit()
 
@@ -117,9 +120,10 @@ class QueueStore:
         if status not in ('pending', 'downloading', 'completed', 'failed'):
             raise ValueError('Invalid queue status')
         with self.db:
-            self.db.execute('UPDATE jobs SET status=?, output_file=?, error=?, subtitle_files=? WHERE id=?',
+            self.db.execute('''UPDATE jobs SET status=?, output_file=?, error=?, subtitle_files=?,
+                completed_at=CASE WHEN ?='completed' THEN STRFTIME('%Y-%m-%d %H:%M:%f', 'now') END WHERE id=?''',
                             (status, str(output_file) if output_file else None, error,
-                             json.dumps(list(subtitle_files)), job_id))
+                             json.dumps(list(subtitle_files)), status, job_id))
 
     def retry_failed(self, job_id=None):
         query = "UPDATE jobs SET status='pending', error='' WHERE status='failed'"

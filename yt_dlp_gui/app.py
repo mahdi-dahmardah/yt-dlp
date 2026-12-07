@@ -521,11 +521,7 @@ class DownloadWindow(QWidget):
             self.folder.setText(folder)
 
     def set_busy(self, busy):
-        self.run_button.setEnabled(not busy)
-        running = busy or self.queue_running
-        self.run_button.setVisible(not running)
-        self.stop_button.setVisible(running)
-        self.stop_button.setEnabled(running)
+        self.queue_view.set_running(busy or self.queue_running)
         self.update_selection()
 
     def validate_input(self):
@@ -674,6 +670,8 @@ class DownloadWindow(QWidget):
         active = self.store.schedule().active_window(self.clock())
         self._manual_schedule_end = active[1] if active else None
         self.queue_running = True
+        if self.queue_view.status_filter is not None:
+            self.queue_view.set_filter(None)
         self.start_next()
 
     def start_next(self):
@@ -818,7 +816,7 @@ class DownloadWindow(QWidget):
         jobs = self.store.jobs()
         self._last_jobs = jobs
         counts = self.queue_view.render(jobs)
-        self.queue_nav.setText(f'دانلودها  ({len(jobs)})')
+        self.queue_nav.setText(f"دانلودها  ({len(jobs) - counts['completed']})")
         self.queue_summary.setText(
             f"{counts['downloading']} در حال دانلود  ·  {counts['pending']} در انتظار  ·  "
             f"{counts['completed']} کامل‌شده  ·  {counts['failed']} ناموفق")
