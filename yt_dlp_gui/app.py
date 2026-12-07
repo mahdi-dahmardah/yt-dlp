@@ -9,9 +9,11 @@ from urllib.parse import urlsplit
 from PySide6.QtCore import QProcess, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+    QApplication, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
     QProgressBar, QPushButton, QVBoxLayout, QWidget,
 )
+
+from .formats import video_format
 
 
 class DownloadWindow(QWidget):
@@ -48,6 +50,18 @@ class DownloadWindow(QWidget):
         folder_row.addWidget(self.choose_folder)
         layout.addLayout(folder_row)
 
+        quality_row = QHBoxLayout()
+        quality_row.addWidget(QLabel('کیفیت ویدئو'))
+        self.quality = QComboBox()
+        self.quality.addItem('خودکار — بهترین کیفیت', None)
+        for height in (144, 240, 360, 480, 720, 1080, 1440, 2160):
+            self.quality.addItem(f'حداکثر {height}p', height)
+        quality_row.addWidget(self.quality, 1)
+        layout.addLayout(quality_row)
+        quality_note = QLabel('اگر کیفیت انتخاب‌شده موجود نباشد، بهترین کیفیت پایین‌تر دانلود می‌شود.')
+        quality_note.setWordWrap(True)
+        layout.addWidget(quality_note)
+
         self.start_button = QPushButton('شروع دانلود')
         self.start_button.setMinimumHeight(42)
         self.start_button.clicked.connect(self.start_download)
@@ -57,7 +71,7 @@ class DownloadWindow(QWidget):
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         layout.addWidget(self.progress)
-        self.status = QLabel('آماده — کیفیت ویدئو به‌صورت خودکار انتخاب می‌شود.')
+        self.status = QLabel('آمادهٔ دانلود')
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.status)
@@ -85,6 +99,7 @@ class DownloadWindow(QWidget):
         self.start_button.setEnabled(not busy)
         self.choose_folder.setEnabled(not busy)
         self.url.setEnabled(not busy)
+        self.quality.setEnabled(not busy)
 
     def start_download(self):
         if self.busy:
@@ -120,12 +135,12 @@ class DownloadWindow(QWidget):
         args = [
             '-m', 'yt_dlp', '--ignore-config', '--no-playlist', '--newline', '--progress',
             '--no-simulate', '--socket-timeout', '20', '--retries', '2',
-            '--format', 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b',
+            '--format', video_format(self.quality.currentData()),
             '--extractor-retries', '2', '--progress-delta', '0.2',
             '--progress-template', 'download:GUI_PROGRESS %(progress)j',
             '--print', 'before_dl:GUI_TITLE %(title)j',
             '--print', 'after_move:GUI_FILE %(filepath)j',
-            '--paths', str(destination), '--output', '%(title).150B [%(id)s].%(ext)s',
+            '--paths', str(destination), '--output', '%(title).150B [%(id)s] [%(height)sp].%(ext)s',
         ]
         if shutil.which('node'):
             args += ['--js-runtimes', 'node']

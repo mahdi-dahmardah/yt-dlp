@@ -75,7 +75,7 @@ yt-dlp is a feature-rich command-line audio/video downloader with support for [t
 # Desktop interface (this fork)
 
 This fork includes an optional Persian desktop interface with a video URL field,
-download folder picker, automatic format selection, and download progress.
+download folder picker, video quality selection, and download progress.
 Downloads run in a separate process to keep the window responsive.
 
 With Python 3.11+ and FFmpeg installed:
@@ -94,9 +94,13 @@ Run its input-validation tests with:
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test.test_desktop
 ```
 
-The first version downloads a single video at a time. It prefers MP4 video and
-M4A audio when available, with a fallback to other formats. Playlist selection,
-manual quality selection, and cancellation are not yet included. Wait for an
+The interface downloads a single video at a time. Choose automatic quality or a
+maximum resolution from 144p to 2160p. When that resolution is unavailable, the
+best available lower resolution is selected; videos are never upscaled. If no
+format fits the limit, the download reports an error. Actual resolution is
+included in the filename so different qualities do not reuse the same file.
+It prefers MP4 video and M4A audio when available, with a fallback to other
+formats. Playlist selection and cancellation are not yet included. Wait for an
 active download to finish before closing the window.
 
 # INSTALLATION
