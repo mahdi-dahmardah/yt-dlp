@@ -72,6 +72,33 @@ yt-dlp is a feature-rich command-line audio/video downloader with support for [t
 <!-- MANPAGE: END EXCLUDED SECTION -->
 
 
+# Desktop interface (this fork)
+
+This fork includes an optional Persian desktop interface with a video URL field,
+download folder picker, automatic format selection, and download progress.
+Downloads run in a separate process to keep the window responsive.
+
+With Python 3.11+ and FFmpeg installed:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -e '.[default,desktop]'
+.venv/bin/yt-dlp-desktop
+```
+
+For full YouTube support, install a supported JavaScript runtime such as Deno
+or Node.js. The desktop interface automatically enables Node.js when available.
+Run its input-validation tests with:
+
+```bash
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test.test_desktop
+```
+
+The first version downloads a single video at a time. It prefers MP4 video and
+M4A audio when available, with a fallback to other formats. Playlist selection,
+manual quality selection, and cancellation are not yet included. Wait for an
+active download to finish before closing the window.
+
 # INSTALLATION
 
 <!-- MANPAGE: BEGIN EXCLUDED SECTION -->
