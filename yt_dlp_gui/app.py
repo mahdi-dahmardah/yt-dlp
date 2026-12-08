@@ -23,6 +23,8 @@ from yt_dlp.utils import format_bytes
 
 from .channel_view import ChannelView
 from .downloads import QueueLease, download_command, runtime_args
+from .formats import QUALITY_HEIGHTS
+from .inbox_view import InboxView
 from .queue import QueueStore, collection_entry
 from .queue_view import QueueView, button, label
 from .schedule import Schedule
@@ -130,7 +132,8 @@ class DownloadWindow(QWidget):
         self.queue_nav = button('دانلودها', 'nav')
         self.schedule_nav = button('زمان‌بندی شبانه', 'nav')
         self.channels_nav = button('کانال‌های دنبال‌شده', 'nav')
-        for page, action in ((0, self.queue_nav), (2, self.channels_nav), (1, self.schedule_nav)):
+        self.inbox_nav = button('صف آنلاین', 'nav')
+        for page, action in ((0, self.queue_nav), (2, self.channels_nav), (3, self.inbox_nav), (1, self.schedule_nav)):
             action.setCheckable(True)
             sections.addButton(action, page)
             action.clicked.connect(lambda checked, index=page: self.pages.setCurrentIndex(index))
@@ -199,6 +202,8 @@ class DownloadWindow(QWidget):
         self.channel_view.schedule_requested.connect(lambda: self.pages.setCurrentIndex(1))
         self.channel_view.queue_changed.connect(self.refresh_queue)
         self.pages.addWidget(self.channel_view)
+        self.inbox_view = InboxView(self.store, self.service_installer)
+        self.pages.addWidget(self.inbox_view)
 
         self.status = label(role='hint')
         self.status.setWordWrap(True)
@@ -272,7 +277,7 @@ class DownloadWindow(QWidget):
 
         self.quality = QComboBox()
         self.quality.addItem('بهترین کیفیت موجود', None)
-        for height in (144, 240, 360, 480, 720, 1080, 1440, 2160):
+        for height in QUALITY_HEIGHTS:
             self.quality.addItem(f'حداکثر \u2066{height}p\u2069', height)
         quality_label = label('کیفیت ویدئو')
         quality_label.setBuddy(self.quality)
@@ -454,6 +459,8 @@ class DownloadWindow(QWidget):
             return
         self.update_schedule_label()
         self.channel_view.refresh()
+        if self.inbox_view.isVisible():
+            self.inbox_view.refresh()
         if self.busy and self._manual_schedule_end and self.clock() >= self._manual_schedule_end:
             self.stop_queue(pause_schedule=False)
         if self.busy:

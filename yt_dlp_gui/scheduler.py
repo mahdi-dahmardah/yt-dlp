@@ -6,7 +6,9 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import threading
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,6 +16,7 @@ from pathlib import Path
 from .channel_store import ChannelStore, RETRY_INTERVAL, next_channel_check
 from .channels import check_command
 from .downloads import QueueLease, download_command
+from .inbox import settings_path
 from .queue import QueueStore
 
 
@@ -31,8 +34,13 @@ class SchedulerWorker:
         self.buffer = ''
         self.channel_check = None
         self.channel_backoff = {}
+        self.inbox_process = None
+        self.inbox_next_check = 0
+        self.inbox_config = settings_path(queue_path)
+        self.inbox_config_time = 0
 
     def tick(self):
+        self.tick_inbox()
         now = self.clock()
         schedule = self.store.schedule()
         if schedule.expired(now):
@@ -82,6 +90,24 @@ class SchedulerWorker:
         except OSError as error:
             self.store.update(self.job['id'], 'failed', error=str(error))
             self.job = None
+
+    def tick_inbox(self):
+        try:
+            modified = self.inbox_config.stat().st_mtime_ns
+        except FileNotFoundError:
+            return
+        if self.inbox_process and self.inbox_process.poll() is None:
+            return
+        now = time.monotonic()
+        if modified == self.inbox_config_time and now < self.inbox_next_check:
+            return
+        self.inbox_config_time = modified
+        self.inbox_next_check = now + 60
+        try:
+            self.inbox_process = subprocess.Popen(
+                [sys.executable, '-m', 'yt_dlp_gui.inbox', '--queue', str(self.store.path)], start_new_session=True)
+        except OSError:
+            self.store.save_inbox_status('error')
 
     def tick_channels(self, schedule, now, active):
         if self.channel_check and self.channel_check.poll() is None:
@@ -144,6 +170,8 @@ class SchedulerWorker:
         self.lease.release()
 
     def close(self):
+        if self.inbox_process and self.inbox_process.poll() is None:
+            stop_group(self.inbox_process)
         if self.channel_check and self.channel_check.poll() is None:
             stop_group(self.channel_check)
         self.stop_current()
