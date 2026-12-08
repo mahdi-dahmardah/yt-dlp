@@ -1,0 +1,8 @@
+{
+  "name": "yt-dlp-mobile-inbox",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  }
+}

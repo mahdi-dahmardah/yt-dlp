@@ -74,11 +74,28 @@ class QueueStore:
         if 'completed_at' not in columns:
             self.db.execute('ALTER TABLE jobs ADD COLUMN completed_at TEXT')
         self.db.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+        self.db.execute('''CREATE TABLE IF NOT EXISTS inbox_receipts (
+            endpoint TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (endpoint, id)
+        )''')
         self.db.commit()
 
     def add(self, entries, destination, height, subtitles=SubtitleOptions()):
         with self.db:
             return self._add(entries, destination, height, subtitles)
+
+    def add_inbox_item(self, endpoint, item, destination, height):
+        with self.db:
+            receipt = self.db.execute('INSERT OR IGNORE INTO inbox_receipts VALUES (?, ?)', (endpoint, item['id']))
+            if receipt.rowcount:
+                self._add([{'url': item['url'], 'source': 'صف آنلاین'}], destination, height)
+
+    def inbox_status(self):
+        row = self.db.execute("SELECT value FROM settings WHERE key='inbox_status'").fetchone()
+        return row['value'] if row else ''
+
+    def save_inbox_status(self, status):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO settings VALUES ('inbox_status', ?)", (status,))
 
     def _add(self, entries, destination, height, subtitles=SubtitleOptions()):
         """Insert items within the caller's transaction."""
