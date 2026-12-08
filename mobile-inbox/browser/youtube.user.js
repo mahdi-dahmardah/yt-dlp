@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Send YouTube to yt-dlp
 // @namespace    https://github.com/mahdi-dahmardah/yt-dlp
-// @version      0.1.2
+// @version      0.1.3
 // @description  Send the current YouTube video to your yt-dlp online queue.
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
@@ -150,6 +150,16 @@
         return /^[\w-]{11}$/.test(id ?? '') ? `https://www.youtube.com/watch?v=${id}` : null;
     }
 
+    function videoTitle(url) {
+        const id = new URL(url).searchParams.get('v');
+        const heading = document.querySelector(`ytd-watch-flexy[video-id="${id}"] h1 yt-formatted-string`);
+        const metadataUrl = document.querySelector('meta[property="og:url"]')?.content;
+        const metadataTitle = metadataUrl === url ? document.querySelector('meta[property="og:title"]')?.content : '';
+        const title = heading?.textContent.trim() || metadataTitle?.trim()
+            || document.title.replace(/\s+-\s+YouTube$/i, '').trim();
+        return /^youtube(?: studio)?$/i.test(title) ? '' : title.slice(0, 512);
+    }
+
     function settingsField(text, type) {
         const label = document.createElement('label');
         const input = document.createElement('input');
@@ -212,7 +222,8 @@
         render();
 
         try {
-            const { status: code, response } = await post(settings, { id: attempt.id, url });
+            const title = videoTitle(url);
+            const { status: code, response } = await post(settings, { id: attempt.id, url, ...(title && { title }) });
             attempt.sent = (code === 200 || code === 201) && response?.item?.id === attempt.id;
             if (attempt.sent) {
                 attempt.message = 'در صف آنلاین ذخیره شد';

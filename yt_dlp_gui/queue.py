@@ -107,7 +107,9 @@ class QueueStore:
         with self.db:
             receipt = self.db.execute('INSERT OR IGNORE INTO inbox_receipts VALUES (?, ?)', (endpoint, item['id']))
             if receipt.rowcount:
-                self._add([{'url': item['url'], 'source': 'صف آنلاین'}], destination, height)
+                title = item.get('title')
+                self._add([{'url': item['url'], 'source': 'صف آنلاین',
+                            'title': title.strip()[:512] if isinstance(title, str) else ''}], destination, height)
 
     def inbox_status(self):
         row = self.db.execute("SELECT value FROM settings WHERE key='inbox_status'").fetchone()
@@ -134,8 +136,10 @@ class QueueStore:
                 (key, url, entry.get('title') or url, entry.get('source') or '', destination, height,
                  subtitles.serialize(), thumbnail))
             added += cursor.rowcount
-            if not cursor.rowcount and thumbnail:
-                self.db.execute("UPDATE jobs SET thumbnail=? WHERE job_key=? AND thumbnail=''", (thumbnail, key))
+            if not cursor.rowcount and (thumbnail or entry.get('title')):
+                self.db.execute('''UPDATE jobs SET thumbnail=COALESCE(NULLIF(thumbnail,''), ?),
+                    title=CASE WHEN title=url THEN ? ELSE title END WHERE job_key=?''',
+                                (thumbnail, entry.get('title') or url, key))
         return added
 
     def jobs(self):

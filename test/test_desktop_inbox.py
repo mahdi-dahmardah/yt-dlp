@@ -24,6 +24,17 @@ class TestDesktopInbox(unittest.TestCase):
         self.assertEqual(load_settings(self.store.path), self.settings)
         self.assertEqual(settings_path(self.store.path).stat().st_mode & 0o777, 0o600)
 
+    def test_forwarded_title_fills_missing_title_without_changing_job_or_acknowledgement(self):
+        item = {**self.item, 'title': '  عنوان ویدئوی آزمایشی  '}
+        self.store.add([{'url': item['url']}], self.directory, 360)
+        original, = self.store.jobs()
+        with patch('yt_dlp_gui.inbox.request_inbox', side_effect=[{'items': [item]}, {}]) as request:
+            sync_inbox(self.store, self.settings)
+        job, = self.store.jobs()
+        self.assertEqual(job['id'], original['id'])
+        self.assertEqual(job['title'], 'عنوان ویدئوی آزمایشی')
+        request.assert_called_with(self.settings, 'DELETE', self.item)
+
     def test_retry_after_failed_acknowledgement_does_not_recreate_deleted_job(self):
         with patch('yt_dlp_gui.inbox.request_inbox', side_effect=[{'items': [self.item]}, TimeoutError]):
             with self.assertRaises(TimeoutError):
