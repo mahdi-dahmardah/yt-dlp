@@ -2,11 +2,14 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QTimer, Qt, Signal
+from PySide6.QtGui import QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
-    QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QStyle, QVBoxLayout, QWidget,
+    QBoxLayout, QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QStyle,
+    QVBoxLayout, QWidget,
 )
 
+from .queue_thumbnails import QueueThumbnails, job_thumbnail
 from .subtitles import SubtitleOptions
 
 
@@ -35,9 +38,14 @@ def button(text, role=None):
 
 
 class QueueView(QWidget):
+    start_item = Signal(int)
+    stop_item = Signal()
     retry = Signal(int)
     remove = Signal(int)
     open_folder = Signal(str)
+    open_file = Signal(str)
+    open_link = Signal(str)
+    copy_link = Signal(str)
 
     def __init__(self, progress, progress_label):
         super().__init__()
@@ -47,10 +55,18 @@ class QueueView(QWidget):
         self.pending_count = 0
         self.progress = progress
         self.progress_label = progress_label
-        self.expanded = set()
+        self.item_starts = []
+        self.item_stops = []
+        self.cards = []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(11)
         tools = QHBoxLayout()
+        group = QFrame()
+        group.setObjectName('queueFilters')
+        filter_layout = QHBoxLayout(group)
+        filter_layout.setContentsMargins(4, 4, 4, 4)
+        filter_layout.setSpacing(3)
         self.filters = QButtonGroup(self)
         self.filter_buttons = {}
         for status, text in ((None, 'صف دانلود'), ('pending', 'در انتظار'), ('failed', 'ناموفق'), ('completed', 'کامل‌شده')):
@@ -60,24 +76,75 @@ class QueueView(QWidget):
             control.clicked.connect(lambda checked, value=status: self.set_filter(value))
             self.filters.addButton(control)
             self.filter_buttons[status] = control
-            tools.addWidget(control)
+            filter_layout.addWidget(control)
+        tools.addWidget(group)
         tools.addStretch()
-        self.run_button = button('شروع / ادامهٔ صف')
-        self.stop_button = button('توقف صف')
-        tools.addWidget(self.run_button)
-        tools.addWidget(self.stop_button)
+        self.run_button = button('شروع / ادامهٔ صف', 'primary')
+        self.stop_button = button('توقف صف', 'queueStop')
+        self.stop_button.hide()
         layout.addLayout(tools)
 
         self.scroll = QScrollArea()
+        self.scroll.setObjectName('queueScroll')
         self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.rows = QWidget()
         self.rows.setObjectName('queueRows')
         self.rows_layout = QVBoxLayout(self.rows)
-        self.rows_layout.setContentsMargins(0, 0, 5, 0)
-        self.rows_layout.setSpacing(0)
+        self.rows_layout.setContentsMargins(0, 1, 2, 2)
+        self.rows_layout.setSpacing(8)
         self.scroll.setWidget(self.rows)
         layout.addWidget(self.scroll, 1)
+        self.thumbnail_widgets = []
+        self.thumbnails = QueueThumbnails(self)
+        self.thumbnails.loaded.connect(self.thumbnail_loaded)
+        self.thumbnail_timer = QTimer(self)
+        self.thumbnail_timer.setSingleShot(True)
+        self.thumbnail_timer.timeout.connect(self.request_visible_thumbnails)
+        self.scroll.viewport().installEventFilter(self)
+        self.scroll.verticalScrollBar().valueChanged.connect(self.schedule_thumbnails)
+
+    def eventFilter(self, watched, event):
+        if watched is self.scroll.viewport() and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            for card in self.cards:
+                card.set_compact(watched.width() < 610)
+            self.schedule_thumbnails()
+        return super().eventFilter(watched, event)
+
+    def schedule_thumbnails(self, *_):
+        self.thumbnail_timer.start(0)
+
+    def request_visible_thumbnails(self):
+        viewport = self.scroll.viewport()
+        visible = [url for widget, url in self.thumbnail_widgets
+                   if widget.isVisible() and self.thumbnail_rect(widget).intersects(viewport.rect())]
+        self.thumbnails.request_visible(visible)
+
+    def thumbnail_rect(self, widget):
+        viewport = self.scroll.viewport()
+        rect = widget.rect()
+        rect.moveTopLeft(widget.mapTo(viewport, rect.topLeft()))
+        return rect
+
+    def thumbnail_loaded(self, url, pixmap):
+        for widget, source in self.thumbnail_widgets:
+            if source == url:
+                self.show_thumbnail(widget, pixmap)
+
+    @staticmethod
+    def show_thumbnail(widget, pixmap):
+        size = widget.size()
+        image = pixmap.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+        preview = QPixmap(size)
+        preview.fill(Qt.GlobalColor.transparent)
+        with QPainter(preview) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            clip = QPainterPath()
+            clip.addRoundedRect(0, 0, size.width(), size.height(), 8, 8)
+            painter.setClipPath(clip)
+            painter.drawPixmap((size.width() - image.width()) // 2, (size.height() - image.height()) // 2, image)
+        widget.setPixmap(preview)
 
     def set_filter(self, status):
         self.status_filter = status
@@ -90,13 +157,20 @@ class QueueView(QWidget):
         self.run_button.setEnabled(not running and self.pending_count > 0)
         self.stop_button.setVisible(running)
         self.stop_button.setEnabled(running)
+        for control in self.item_starts:
+            control.setEnabled(not running)
+        for control in self.item_stops:
+            control.setEnabled(running)
 
     def render(self, jobs):
         self.jobs = jobs
         counts = Counter(job['status'] for job in jobs)
         self.pending_count = counts['pending']
+        self.item_starts.clear()
+        self.item_stops.clear()
+        self.cards.clear()
+        self.thumbnail_widgets.clear()
         self.set_running(self.running)
-        self.expanded.intersection_update(job['id'] for job in jobs)
         for item in (self.progress, self.progress_label):
             item.hide()
             item.setParent(self)
@@ -126,65 +200,61 @@ class QueueView(QWidget):
             empty.setMinimumHeight(105)
             self.rows_layout.addWidget(empty)
         for job in shown:
-            self.rows_layout.addWidget(self.build_row(job))
+            card = self.build_row(job)
+            card.set_compact(self.scroll.viewport().width() < 610)
+            self.cards.append(card)
+            self.rows_layout.addWidget(card)
         self.rows_layout.addStretch()
+        self.schedule_thumbnails()
         return counts
 
     def build_row(self, job):
-        row = QFrame()
-        row.setObjectName('queueRow')
-        column = QVBoxLayout(row)
-        column.setContentsMargins(0, 14, 0, 14)
-        column.setSpacing(8)
+        row = QueueCard()
+        row.setProperty('state', job['status'])
         top = QHBoxLayout()
-        top.setAlignment(Qt.AlignmentFlag.AlignTop)
         top.setSpacing(12)
-        tile = label('▤' if job['source'] else '▶', 'tile')
-        tile.setFixedSize(58, 42)
+        tile = label('▶', 'queueThumbnail')
+        tile.setFixedSize(104, 58)
         tile.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        top.addWidget(tile)
+        top.addWidget(tile, 0, Qt.AlignmentFlag.AlignTop)
+        if url := job_thumbnail(job):
+            pixmap = self.thumbnails.cached(url)
+            if not pixmap.isNull():
+                self.show_thumbnail(tile, pixmap)
+            else:
+                self.thumbnail_widgets.append((tile, url))
 
         info = QVBoxLayout()
+        info.setSpacing(4)
         title = label(job['title'], 'title')
         title.setWordWrap(True)
+        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        title.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter)
         title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        title.setToolTip(job['title'])
         info.addWidget(title)
         status = job['status']
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(8)
+        state = label(STATUS_LABELS[status], 'queueState')
+        state.setProperty('state', status)
+        meta_row.addWidget(state)
         quality = f"\u2066{job['height']}p\u2069" if job['height'] else 'خودکار'
-        meta = label(
-            f"{job['source'] or 'یک ویدئو'}  ·  {quality}  ·  {STATUS_LABELS[status]}",
-            'error' if status == 'failed' else 'hint',
-        )
+        meta = label(f"{job['source'] or 'یک ویدئو'}  ·  {quality}", 'hint')
         meta.setWordWrap(True)
-        info.addWidget(meta)
+        meta.setToolTip(job['output_file'] or job['destination'])
+        meta_row.addWidget(meta, 1)
+        info.addLayout(meta_row)
         if status == 'downloading':
             info.addWidget(self.progress)
             info.addWidget(self.progress_label)
             self.progress.show()
             self.progress_label.show()
-        top.addLayout(info, 1)
-        if status == 'failed':
-            retry = button('تلاش دوباره')
-            retry.clicked.connect(lambda: self.retry.emit(job['id']))
-            top.addWidget(retry)
-        if status == 'completed' and job['output_file']:
-            folder = button('پوشه', 'details')
-            folder.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon))
-            folder.setAccessibleName('بازکردن پوشهٔ ویدئو')
-            folder.clicked.connect(lambda: self.open_folder.emit(str(Path(job['output_file']).parent)))
-            top.addWidget(folder)
-        details_button = button('جزئیات', 'details')
-        details_button.setCheckable(True)
-        top.addWidget(details_button)
-        column.addLayout(top)
-
-        details = QWidget()
-        detail_layout = QVBoxLayout(details)
-        detail_layout.setContentsMargins(12, 4, 0, 0)
         if job['error']:
             error = label(job['error'], 'error')
             error.setWordWrap(True)
-            detail_layout.addWidget(error)
+            error.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            info.addWidget(error)
         preferences = SubtitleOptions.from_job(job)
         if requested := preferences.languages:
             languages = '، '.join(f'\u2066{code}\u2069' for code in requested)
@@ -199,27 +269,60 @@ class QueueView(QWidget):
                         subtitle_text += f' دریافت‌نشده: {missing_codes}'
             subtitle_summary = label(subtitle_text, 'hint')
             subtitle_summary.setWordWrap(True)
-            detail_layout.addWidget(subtitle_summary)
-        path = label(job['output_file'] or job['destination'], 'hint')
-        path.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
-        path.setAlignment(Qt.AlignmentFlag.AlignRight)
-        path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        path.setWordWrap(True)
-        detail_layout.addWidget(path)
-        if status != 'downloading':
-            remove = button('حذف از سابقه' if status == 'completed' else 'حذف از صف', 'details')
-            remove.clicked.connect(lambda: self.remove.emit(job['id']))
-            detail_layout.addWidget(remove, 0, Qt.AlignmentFlag.AlignRight)
-        column.addWidget(details)
-        details_button.setChecked(job['id'] in self.expanded)
-        details.setVisible(details_button.isChecked())
-
-        def toggle(visible):
-            details.setVisible(visible)
-            if visible:
-                self.expanded.add(job['id'])
-            else:
-                self.expanded.discard(job['id'])
-
-        details_button.toggled.connect(toggle)
+            info.addWidget(subtitle_summary)
+        top.addLayout(info, 1)
+        row.parts.addLayout(top, 1)
+        row.parts.addLayout(self.row_actions(job))
         return row
+
+    def row_actions(self, job):
+        actions = QHBoxLayout()
+        actions.setAlignment(Qt.AlignmentFlag.AlignLeading | Qt.AlignmentFlag.AlignVCenter)
+        actions.setSpacing(5)
+
+        def add(text, target, value=None, role='queueSecondary', hint=''):
+            control = button(text, role)
+            if hint:
+                control.setToolTip(hint)
+                control.setAccessibleName(hint)
+            control.clicked.connect(lambda: target() if value is None else target(value))
+            actions.addWidget(control)
+            return control
+
+        status = job['status']
+        if status == 'pending':
+            start = add('دانلود', self.start_item.emit, job['id'], 'queueAction', 'دانلود همین ویدئو')
+            start.setEnabled(not self.running)
+            self.item_starts.append(start)
+        elif status == 'failed':
+            add('تلاش دوباره', self.retry.emit, job['id'], 'queueAction', 'برگرداندن همین ویدئو به صف انتظار')
+        elif status == 'downloading':
+            stop = add('توقف', self.stop_item.emit, role='queueStop', hint='توقف اجرای صف')
+            stop.setEnabled(self.running)
+            self.item_stops.append(stop)
+        elif job['output_file']:
+            add('بازکردن', self.open_file.emit, job['output_file'], 'queueAction', 'بازکردن فایل ویدئو')
+            add('پوشه', self.open_folder.emit, str(Path(job['output_file']).parent), hint='بازکردن پوشهٔ ویدئو')
+
+        add('لینک', self.open_link.emit, job['url'], hint='بازکردن لینک ویدئو در مرورگر')
+        add('کپی لینک', self.copy_link.emit, job['url'])
+        if status != 'downloading':
+            hint = 'حذف از سابقه' if status == 'completed' else 'حذف از صف'
+            remove = add('حذف', self.remove.emit, job['id'], 'queueRemove', hint)
+            remove.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_TrashIcon))
+        return actions
+
+
+class QueueCard(QFrame):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName('queueRow')
+        self.parts = QBoxLayout(QBoxLayout.Direction.TopToBottom, self)
+        self.parts.setContentsMargins(12, 11, 12, 11)
+        self.parts.setSpacing(10)
+
+    def set_compact(self, compact):
+        direction = QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight
+        if self.parts.direction() != direction:
+            self.parts.setDirection(direction)
+            self.updateGeometry()

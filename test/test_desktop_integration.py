@@ -4,6 +4,7 @@ import json
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -11,6 +12,7 @@ import unittest
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from yt_dlp_gui.downloads import QueueLease
@@ -133,6 +135,36 @@ class TestQueueInterface(unittest.TestCase):
         window.queue_view.retry.emit(first['id'])
         self.assertEqual(window.queue_view.rows_layout.count(), 2)
         self.assertEqual([job['status'] for job in window.store.jobs()], ['pending', 'failed', 'pending'])
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'Requires FFmpeg')
+    def test_row_start_downloads_only_that_item_and_exposes_link_actions(self):
+        from PySide6.QtWidgets import QPushButton
+
+        window = self.window
+        urls = ['https://example.com/first.mp4', 'https://example.com/second.mp4']
+        window.store.add([{'url': url} for url in urls], self.directory, 360)
+        window.refresh_queue()
+        second = window.queue_view.rows_layout.itemAt(1).widget()
+        controls = {control.text(): control for control in second.findChildren(QPushButton)}
+        self.assertNotIn('جزئیات', controls)
+        controls['کپی لینک'].click()
+        self.assertEqual(QApplication.clipboard().text(), urls[1])
+
+        sample = self.directory / 'second.mp4'
+        code = (f'from pathlib import Path; Path({str(sample)!r}).write_bytes(b"video"); '
+                f'print({("GUI_FILE " + json.dumps(str(sample)))!r})')
+        with patch('yt_dlp_gui.app.download_command', return_value=[sys.executable, '-c', code]) as command:
+            controls['دانلود'].click()
+            self.wait_for(lambda: not window.queue_running and not window.busy)
+        command.assert_called_once()
+        self.assertEqual(command.call_args.args[0]['url'], urls[1])
+        self.assertEqual([job['status'] for job in window.store.jobs()], ['pending', 'completed'])
+
+        window.queue_view.filter_buttons['completed'].click()
+        completed = window.queue_view.rows_layout.itemAt(0).widget()
+        next(control for control in completed.findChildren(QPushButton) if control.text() == 'حذف').click()
+        self.assertTrue(sample.is_file())
+        self.assertEqual([job['url'] for job in window.store.jobs()], [urls[0]])
 
     def test_queue_order_and_completed_history_use_their_own_sorting(self):
         from PySide6.QtWidgets import QLabel
