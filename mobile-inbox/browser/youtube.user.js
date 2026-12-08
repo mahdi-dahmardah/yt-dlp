@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Send YouTube to yt-dlp
 // @namespace    https://github.com/mahdi-dahmardah/yt-dlp
-// @version      0.1.3
+// @version      0.1.4
 // @description  Send the current YouTube video to your yt-dlp online queue.
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
@@ -225,7 +225,10 @@
             const title = videoTitle(url);
             const { status: code, response } = await post(settings, { id: attempt.id, url, ...(title && { title }) });
             attempt.sent = (code === 200 || code === 201) && response?.item?.id === attempt.id;
-            if (attempt.sent) {
+            if (code === 409 && response?.duplicate === true) {
+                attempt.sent = true;
+                attempt.message = 'از قبل در صف است';
+            } else if (attempt.sent) {
                 attempt.message = 'در صف آنلاین ذخیره شد';
             } else if (code === 401) {
                 attempt.message = 'کلید پذیرفته نشد. از منوی تمپرمانکی «تنظیم صف آنلاین» را باز کنید.';

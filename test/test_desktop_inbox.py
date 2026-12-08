@@ -1,3 +1,4 @@
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,7 +34,7 @@ class TestDesktopInbox(unittest.TestCase):
         job, = self.store.jobs()
         self.assertEqual(job['id'], original['id'])
         self.assertEqual(job['title'], 'عنوان ویدئوی آزمایشی')
-        request.assert_called_with(self.settings, 'DELETE', self.item)
+        request.assert_called_with(self.settings, 'DELETE', {**self.item, 'active': True})
 
     def test_retry_after_failed_acknowledgement_does_not_recreate_deleted_job(self):
         with patch('yt_dlp_gui.inbox.request_inbox', side_effect=[{'items': [self.item]}, TimeoutError]):
@@ -50,17 +51,32 @@ class TestDesktopInbox(unittest.TestCase):
         with patch('yt_dlp_gui.inbox.request_inbox', side_effect=[{'items': [self.item]}, {}]) as request:
             sync_inbox(reopened, self.settings)
         self.assertEqual(reopened.jobs(), [])
-        request.assert_called_with(self.settings, 'DELETE', self.item)
+        request.assert_called_with(self.settings, 'DELETE', {**self.item, 'active': False})
 
     def test_local_failure_does_not_acknowledge_or_consume_receipt(self):
         bad = {**self.item, 'url': 'file:///etc/passwd'}
         with patch('yt_dlp_gui.inbox.request_inbox', return_value={'items': [bad]}) as request:
             with self.assertRaises(ValueError):
                 sync_inbox(self.store, self.settings)
-        request.assert_called_once_with(self.settings, 'GET')
+        request.assert_called_once_with(self.settings, 'PUT', {'active': []})
         with patch('yt_dlp_gui.inbox.request_inbox', side_effect=[{'items': [self.item]}, {}]):
             sync_inbox(self.store, self.settings)
         self.assertEqual(len(self.store.jobs()), 1)
+
+    def test_sync_reports_existing_videos_once_and_releases_removed_records(self):
+        self.store.add([{'url': self.item['url']}], self.directory, 360)
+        self.store.add([{'url': self.item['url']}], self.directory, 720)
+        first, second = self.store.jobs()
+        self.store.update(first['id'], 'completed', output_file=self.directory / 'video.mp4')
+        self.store.update(second['id'], 'failed', error='offline')
+        expected = hashlib.sha256(first['url'].encode()).hexdigest()
+        with patch('yt_dlp_gui.inbox.request_inbox', return_value={'items': []}) as request:
+            sync_inbox(self.store, self.settings)
+            request.assert_called_once_with(self.settings, 'PUT', {'active': [expected]})
+        self.store.remove([first['id'], second['id']])
+        with patch('yt_dlp_gui.inbox.request_inbox', return_value={'items': []}) as request:
+            sync_inbox(self.store, self.settings)
+            request.assert_called_once_with(self.settings, 'PUT', {'active': []})
 
     def test_scheduler_receives_links_even_when_download_schedule_is_disabled(self):
         worker = SchedulerWorker(self.store.path)

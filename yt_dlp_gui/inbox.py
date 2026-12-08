@@ -1,6 +1,7 @@
 """Receive the online inbox into the local queue in a short-lived worker."""
 
 import argparse
+import hashlib
 import json
 import sqlite3
 import sys
@@ -12,7 +13,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
 
-from .queue import QueueStore
+from .queue import QueueStore, canonical_url
 
 
 @dataclass(frozen=True)
@@ -73,7 +74,8 @@ def request_inbox(settings, method, item=None):
 
 
 def sync_inbox(store, settings):
-    items = request_inbox(settings, 'GET')['items']
+    active = sorted({hashlib.sha256(job['url'].encode()).hexdigest() for job in store.jobs()})
+    items = request_inbox(settings, 'PUT', {'active': active})['items']
     if not isinstance(items, list):
         raise ValueError('Invalid inbox response')
     for item in items:
@@ -83,7 +85,8 @@ def sync_inbox(store, settings):
         if load_settings(store.path) != settings:
             return
         store.add_inbox_item(settings.endpoint, item, settings.destination, settings.height)
-        request_inbox(settings, 'DELETE', {'id': item['id'], 'url': item['url']})
+        present = any(job['url'] == canonical_url(item['url']) for job in store.jobs())
+        request_inbox(settings, 'DELETE', {'id': item['id'], 'url': item['url'], 'active': present})
 
 
 def main():
