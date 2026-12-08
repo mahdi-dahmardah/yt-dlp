@@ -4,7 +4,7 @@ import tempfile
 import time
 import unittest
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -128,6 +128,49 @@ class TestBackgroundScheduler(unittest.TestCase):
             [sys.executable, '-c', 'raise SystemExit(1)'], [sys.executable, '-c', good],
         ]):
             self.wait_for(lambda: [j['status'] for j in self.worker.store.jobs()] == ['failed', 'completed'])
+
+    def test_retries_wait_persist_and_stop_after_three(self):
+        with self.command('raise SystemExit(1)') as command:
+            for index, delay in enumerate((60, 180, 600)):
+                self.wait_for(lambda: self.worker.store.jobs()[0]['status'] == 'failed')
+                job, = self.worker.store.jobs()
+                self.assertEqual(job['retry_count'], index + 1)
+                self.assertEqual(job['retry_at'], self.now.timestamp() + delay)
+                self.worker.close()
+                self.worker = SchedulerWorker(self.directory / 'queue.sqlite3', clock=lambda: self.now)
+                self.addCleanup(self.worker.close)
+                self.now += timedelta(seconds=delay - 1)
+                self.worker.tick()
+                self.assertIsNone(self.worker.process)
+                self.now += timedelta(seconds=1)
+                self.worker.tick()
+                self.assertIsNotNone(self.worker.process)
+            self.wait_for(lambda: self.worker.store.jobs()[0]['status'] == 'failed')
+            self.assertIsNone(self.worker.store.jobs()[0]['retry_at'])
+            self.now += timedelta(minutes=30)
+            self.worker.tick()
+            self.assertIsNone(self.worker.process)
+            self.assertEqual(command.call_count, 4)
+        self.worker.store.retry_failed()
+        job, = self.worker.store.jobs()
+        self.assertEqual(job['retry_count'], 0)
+        self.assertIsNone(job['retry_at'])
+
+    def test_due_retry_waits_until_next_window_and_recovers(self):
+        self.now = self.now.replace(day=8, hour=5, minute=59, second=45)
+        with self.command('raise SystemExit(1)'):
+            self.wait_for(lambda: self.worker.store.jobs()[0]['status'] == 'failed')
+        self.now = self.now.replace(hour=6, minute=1)
+        self.worker.tick()
+        self.assertIsNone(self.worker.process)
+        self.assertIsNotNone(self.worker.store.jobs()[0]['retry_at'])
+        self.now = self.now.replace(hour=23)
+        output = self.directory / 'recovered.mp4'
+        code = (f'from pathlib import Path; Path({str(output)!r}).write_bytes(b"ok"); '
+                f'print({("GUI_FILE " + json.dumps(str(output)))!r})')
+        with self.command(code):
+            self.wait_for(lambda: self.worker.store.jobs()[0]['status'] == 'completed')
+        self.assertIsNone(self.worker.store.jobs()[0]['retry_at'])
 
 
 if __name__ == '__main__':

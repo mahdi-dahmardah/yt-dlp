@@ -7,6 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from .subtitles import SubtitleOptions
 
+RETRY_DELAYS = (60, 180, 600)
+
 
 def thumbnail_url(value):
     if isinstance(value, str):
@@ -93,6 +95,10 @@ class QueueStore:
             self.db.execute('ALTER TABLE jobs ADD COLUMN completed_at TEXT')
         if 'thumbnail' not in columns:
             self.db.execute("ALTER TABLE jobs ADD COLUMN thumbnail TEXT NOT NULL DEFAULT ''")
+        if 'retry_count' not in columns:
+            self.db.execute('ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0')
+        if 'retry_at' not in columns:
+            self.db.execute('ALTER TABLE jobs ADD COLUMN retry_at REAL')
         self.db.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
         self.db.execute('''CREATE TABLE IF NOT EXISTS inbox_receipts (
             endpoint TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (endpoint, id)
@@ -149,16 +155,19 @@ class QueueStore:
         with self.db:
             self.db.execute("UPDATE jobs SET status='pending', error='' WHERE status='downloading'")
 
-    def claim_next(self, job_id=None):
+    def claim_next(self, job_id=None, *, retry_now=None):
         self.db.execute('BEGIN IMMEDIATE')
         try:
             query = "SELECT * FROM jobs WHERE status='pending'"
             if job_id is None:
                 job = self.db.execute(query + ' ORDER BY id LIMIT 1').fetchone()
+                if job is None and retry_now is not None:
+                    job = self.db.execute('''SELECT * FROM jobs WHERE status='failed' AND retry_at<=?
+                        ORDER BY retry_at, id LIMIT 1''', (retry_now,)).fetchone()
             else:
                 job = self.db.execute(query + ' AND id=?', (job_id,)).fetchone()
             if job:
-                self.db.execute("UPDATE jobs SET status='downloading', error='' WHERE id=?", (job['id'],))
+                self.db.execute("UPDATE jobs SET status='downloading', error='', retry_at=NULL WHERE id=?", (job['id'],))
             self.db.commit()
             return dict(job) if job else None
         except Exception:
@@ -169,17 +178,24 @@ class QueueStore:
         if status not in ('pending', 'downloading', 'completed', 'failed'):
             raise ValueError('Invalid queue status')
         with self.db:
-            self.db.execute('''UPDATE jobs SET status=?, output_file=?, error=?, subtitle_files=?,
+            self.db.execute('''UPDATE jobs SET status=?, output_file=?, error=?, subtitle_files=?, retry_at=NULL,
                 completed_at=CASE WHEN ?='completed' THEN STRFTIME('%Y-%m-%d %H:%M:%f', 'now') END WHERE id=?''',
                             (status, str(output_file) if output_file else None, error,
                              json.dumps(list(subtitle_files)), status, job_id))
 
     def retry_failed(self, job_id=None):
-        query = "UPDATE jobs SET status='pending', error='' WHERE status='failed'"
+        query = "UPDATE jobs SET status='pending', error='', retry_count=0, retry_at=NULL WHERE status='failed'"
         with self.db:
             if job_id is not None:
                 return self.db.execute(query + ' AND id=?', (job_id,)).rowcount
             return self.db.execute(query).rowcount
+
+    def fail_scheduled(self, job_id, error, now):
+        with self.db:
+            self.db.execute('''UPDATE jobs SET status='failed', error=?, output_file=NULL,
+                retry_at=CASE retry_count WHEN 0 THEN ? WHEN 1 THEN ? WHEN 2 THEN ? END,
+                retry_count=MIN(retry_count+1, ?) WHERE id=? AND status='downloading' ''',
+                            (error, *(now.timestamp() + delay for delay in RETRY_DELAYS), len(RETRY_DELAYS), job_id))
 
     def remove(self, ids):
         with self.db:

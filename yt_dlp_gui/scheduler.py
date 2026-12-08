@@ -62,7 +62,7 @@ class SchedulerWorker:
                 self.store.update(self.job['id'], 'completed', output_file=self.output_file,
                                   subtitle_files=self.subtitle_files)
             else:
-                self.store.update(self.job['id'], 'failed', error=self.error or 'Background download failed')
+                self.store.fail_scheduled(self.job['id'], self.error or 'Background download failed', now)
             self.job = None
         if not active:
             self.lease.release()
@@ -74,7 +74,7 @@ class SchedulerWorker:
             if not self.lease.acquire():
                 return
             self.store.recover_interrupted()
-        self.job = self.store.claim_next()
+        self.job = self.store.claim_next(retry_now=now.timestamp())
         if not self.job:
             self.lease.release()
             return
@@ -88,7 +88,7 @@ class SchedulerWorker:
                                             stderr=subprocess.STDOUT, start_new_session=True)
             os.set_blocking(self.process.stdout.fileno(), False)
         except OSError as error:
-            self.store.update(self.job['id'], 'failed', error=str(error))
+            self.store.fail_scheduled(self.job['id'], str(error), now)
             self.job = None
 
     def tick_inbox(self):

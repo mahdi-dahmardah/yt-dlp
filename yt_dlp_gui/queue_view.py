@@ -1,6 +1,8 @@
 import json
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from PySide6.QtCore import QEvent, QTimer, Qt, Signal
 from PySide6.QtGui import QPainter, QPainterPath, QPixmap
@@ -10,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from .queue_thumbnails import QueueThumbnails, job_thumbnail
+from .queue import RETRY_DELAYS
 from .subtitles import SubtitleOptions
 
 
@@ -255,6 +258,16 @@ class QueueView(QWidget):
             error.setWordWrap(True)
             error.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             info.addWidget(error)
+        if status == 'failed' and job.get('retry_count'):
+            if job.get('retry_at'):
+                next_retry = datetime.fromtimestamp(job['retry_at'], ZoneInfo('Asia/Kabul'))
+                text = (f"تلاش خودکار {job['retry_count']} از {len(RETRY_DELAYS)} · "
+                        f'از \u2066{next_retry:%Y-%m-%d %H:%M}\u2069 در بازهٔ شبانه')
+            else:
+                text = 'تلاش‌های خودکار پایان یافت. برای ادامه، «تلاش دوباره» را بزنید.'
+            retry_status = label(text, 'hint')
+            retry_status.setWordWrap(True)
+            info.addWidget(retry_status)
         preferences = SubtitleOptions.from_job(job)
         if requested := preferences.languages:
             languages = '، '.join(f'\u2066{code}\u2069' for code in requested)
