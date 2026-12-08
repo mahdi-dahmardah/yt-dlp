@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Send YouTube to yt-dlp
 // @namespace    https://github.com/mahdi-dahmardah/yt-dlp
-// @version      0.1.0
+// @version      0.1.1
 // @description  Send the current YouTube video to your yt-dlp online queue.
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
@@ -21,6 +21,7 @@
 
     const settingsKey = 'mobileInbox';
     const attempts = new Map();
+    let setupMessage = '';
     const panel = document.createElement('div');
     panel.id = 'yt-dlp-mobile-inbox-action';
     panel.dir = 'rtl';
@@ -49,10 +50,12 @@
         #yt-dlp-mobile-inbox-action button {
             border: 1px solid #174fbc;
             border-radius: 999px;
-            padding: 7px 14px;
+            min-height: 44px;
+            padding: 8px 17px;
             background: #1856c5;
             color: #fff;
             font: inherit;
+            font-size: 15px;
             cursor: pointer;
         }
         #yt-dlp-mobile-inbox-action button:disabled { opacity: .85; cursor: default; }
@@ -72,38 +75,63 @@
         return /^[\w-]{11}$/.test(id ?? '') ? `https://www.youtube.com/watch?v=${id}` : null;
     }
 
-    function configure() {
-        const saved = GM_getValue(settingsKey);
-        const address = window.prompt('آدرس پروژهٔ ورسل را وارد کنید', saved ? new URL(saved.endpoint).origin : '');
-        if (!address) return null;
+    function configureAddress() {
+        const saved = GM_getValue(settingsKey, {});
+        const address = window.prompt('آدرس پروژهٔ ورسل را وارد کنید', saved.endpoint ? new URL(saved.endpoint).origin : '');
+        if (!address?.trim()) return;
 
         let site;
         try {
             site = new URL(address.trim());
         } catch {
-            window.alert('آدرس معتبر نیست. آدرس کامل را با https وارد کنید.');
-            return null;
+            setupMessage = 'آدرس معتبر نیست. آدرس کامل را با https وارد کنید.';
+            render();
+            return;
         }
         if (site.protocol !== 'https:' || !site.hostname.endsWith('.vercel.app')
                 || site.username || site.password || site.port) {
-            window.alert('آدرس عمومی پروژهٔ ورسل را با https و دامنهٔ vercel.app وارد کنید.');
+            setupMessage = 'آدرس عمومی پروژهٔ ورسل را با https و دامنهٔ vercel.app وارد کنید.';
+            render();
+            return;
+        }
+
+        const endpoint = new URL('/api/inbox', site).href;
+        if (endpoint !== saved.endpoint) {
+            GM_setValue(settingsKey, { endpoint });
+            attempts.clear();
+        }
+        setupMessage = '';
+        render();
+    }
+
+    function configureToken() {
+        const saved = GM_getValue(settingsKey, {});
+        if (!saved.endpoint) {
+            setupMessage = 'ابتدا آدرس پروژهٔ ورسل را وارد کنید.';
+            render();
             return null;
         }
 
         const token = window.prompt('کلید ارسال صف آنلاین (INBOX_SEND_TOKEN) را وارد کنید')?.trim();
         if (!token) return null;
 
-        const settings = { endpoint: new URL('/api/inbox', site).href, token };
+        const settings = { endpoint: saved.endpoint, token };
         GM_setValue(settingsKey, settings);
+        setupMessage = '';
+        render();
         return settings;
     }
 
     function render() {
         const url = videoUrl();
         const attempt = attempts.get(url);
+        const settings = GM_getValue(settingsKey, {});
+        const needsToken = settings.endpoint && !settings.token;
         panel.hidden = !url;
+        button.textContent = needsToken ? 'وارد کردن کلید ارسال' : 'ارسال به دانلودر';
         button.disabled = Boolean(attempt?.sending || attempt?.sent);
-        status.textContent = attempt?.message ?? '';
+        status.textContent = setupMessage || attempt?.message
+            || (needsToken ? 'آدرس ذخیره شد. برای ادامه، کلید ارسال را وارد کنید.' : '');
     }
 
     function post({ endpoint, token }, item) {
@@ -133,9 +161,15 @@
         const attempt = attempts.get(url) ?? { id: crypto.randomUUID() };
         if (attempt.sending || attempt.sent) return;
 
-        const settings = GM_getValue(settingsKey) ?? configure();
+        let settings = GM_getValue(settingsKey, {});
+        if (!settings.endpoint) {
+            configureAddress();
+            return;
+        }
+        if (!settings.token) settings = configureToken();
         if (!settings) return;
 
+        setupMessage = '';
         attempts.set(url, attempt);
         attempt.sending = true;
         attempt.message = 'در حال ارسال…';
@@ -147,7 +181,7 @@
             if (attempt.sent) {
                 attempt.message = 'در صف آنلاین ذخیره شد';
             } else if (code === 401) {
-                attempt.message = 'کلید ارسال پذیرفته نشد. آن را از منوی تمپرمانکی بررسی کنید.';
+                attempt.message = 'کلید پذیرفته نشد. از منوی تمپرمانکی «تغییر کلید ارسال» را بزنید.';
             } else {
                 attempt.message = 'ثبت لینک تأیید نشد. دوباره تلاش کنید.';
             }
@@ -159,7 +193,8 @@
         }
     });
 
-    GM_registerMenuCommand('تنظیم صف آنلاین', configure);
+    GM_registerMenuCommand('تغییر آدرس صف آنلاین', configureAddress);
+    GM_registerMenuCommand('تغییر کلید ارسال', configureToken);
     document.body.append(panel);
     document.addEventListener('yt-navigate-finish', render);
     window.addEventListener('urlchange', render);
