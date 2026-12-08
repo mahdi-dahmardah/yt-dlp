@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .channel_store import ChannelStore, RETRY_INTERVAL, next_channel_check
@@ -18,14 +18,17 @@ from .channels import check_command
 from .downloads import QueueLease, download_command
 from .inbox import settings_path
 from .queue import QueueStore
+from .retry import failure_kind, internet_reachable
 
 
 class SchedulerWorker:
-    def __init__(self, queue_path, clock=None):
+    def __init__(self, queue_path, clock=None, check_internet=internet_reachable):
         self.store = QueueStore(queue_path)
         self.channels = ChannelStore(self.store)
         self.lease = QueueLease(queue_path)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.check_internet = check_internet
+        self.next_internet_check = None
         self.process = None
         self.job = None
         self.output_file = None
@@ -47,7 +50,8 @@ class SchedulerWorker:
             schedule = replace(schedule, enabled=False)
             self.store.save_schedule(schedule)
         active = schedule.active_window(now)
-        checking_channels = self.tick_channels(schedule, now, active)
+        waiting = self.store.waiting_for_internet()
+        checking_channels = self.tick_channels(schedule, now, active and not waiting)
         if self.process:
             self.read_output()
             result = self.process.poll()
@@ -62,10 +66,21 @@ class SchedulerWorker:
                 self.store.update(self.job['id'], 'completed', output_file=self.output_file,
                                   subtitle_files=self.subtitle_files)
             else:
-                self.store.fail_scheduled(self.job['id'], self.error or 'Background download failed', now)
+                self.handle_failure(self.error or 'Background download failed', now)
             self.job = None
+            # Recheck the window before launching anything after diagnosing a failure.
+            return
         if not active:
             self.lease.release()
+            return
+        if waiting:
+            self.lease.release()
+            if self.next_internet_check is None or now >= self.next_internet_check:
+                if self.check_internet():
+                    self.store.internet_restored()
+                    self.next_internet_check = None
+                else:
+                    self.next_internet_check = now + timedelta(seconds=30)
             return
         if checking_channels:
             self.lease.release()
@@ -88,8 +103,27 @@ class SchedulerWorker:
                                             stderr=subprocess.STDOUT, start_new_session=True)
             os.set_blocking(self.process.stdout.fileno(), False)
         except OSError as error:
-            self.store.fail_scheduled(self.job['id'], str(error), now)
+            self.handle_failure(str(error), now, startup=True)
             self.job = None
+
+    def handle_failure(self, error, now, *, startup=False):
+        kind = failure_kind(error)
+        reasons = {
+            'disk': 'فضای ذخیره کافی نیست.',
+            'permission': 'مجوز نوشتن در پوشهٔ دانلود را بررسی کنید.',
+            'account': 'دسترسی به ویدئو را در حساب خود بررسی کنید.',
+            'unavailable': 'ویدئو در دسترس نیست. لینک آن را بررسی کنید.',
+            'settings': 'لینک و کیفیت انتخاب‌شده را بررسی کنید.',
+        }
+        if startup or kind in reasons:
+            reason = reasons.get(kind, 'اجرای دانلودر ممکن نشد.')
+            self.store.update(self.job['id'], 'failed', error=f'{reason}\n{error}', reset_retry=True)
+        elif kind == 'network' and not self.check_internet():
+            self.store.wait_for_internet(self.job['id'], error, now)
+            self.next_internet_check = now + timedelta(seconds=30)
+            self.lease.release()
+        else:
+            self.store.fail_scheduled(self.job['id'], error, now)
 
     def tick_inbox(self):
         try:

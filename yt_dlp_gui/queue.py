@@ -174,14 +174,15 @@ class QueueStore:
             self.db.rollback()
             raise
 
-    def update(self, job_id, status, *, output_file=None, error='', subtitle_files=()):
+    def update(self, job_id, status, *, output_file=None, error='', subtitle_files=(), reset_retry=False):
         if status not in ('pending', 'downloading', 'completed', 'failed'):
             raise ValueError('Invalid queue status')
         with self.db:
             self.db.execute('''UPDATE jobs SET status=?, output_file=?, error=?, subtitle_files=?, retry_at=NULL,
+                retry_count=CASE WHEN ? THEN 0 ELSE retry_count END,
                 completed_at=CASE WHEN ?='completed' THEN STRFTIME('%Y-%m-%d %H:%M:%f', 'now') END WHERE id=?''',
                             (status, str(output_file) if output_file else None, error,
-                             json.dumps(list(subtitle_files)), status, job_id))
+                             json.dumps(list(subtitle_files)), reset_retry or status == 'completed', status, job_id))
 
     def retry_failed(self, job_id=None):
         query = "UPDATE jobs SET status='pending', error='', retry_count=0, retry_at=NULL WHERE status='failed'"
@@ -196,6 +197,19 @@ class QueueStore:
                 retry_at=CASE retry_count WHEN 0 THEN ? WHEN 1 THEN ? WHEN 2 THEN ? END,
                 retry_count=MIN(retry_count+1, ?) WHERE id=? AND status='downloading' ''',
                             (error, *(now.timestamp() + delay for delay in RETRY_DELAYS), len(RETRY_DELAYS), job_id))
+
+    def wait_for_internet(self, job_id, error, now):
+        with self.db:
+            self.db.execute("UPDATE jobs SET status='failed', error=?, retry_at=? WHERE id=? AND status='downloading'",
+                            (error, now.timestamp(), job_id))
+            self.db.execute("INSERT OR REPLACE INTO settings VALUES ('waiting_for_internet', '1')")
+
+    def waiting_for_internet(self):
+        return self.db.execute("SELECT 1 FROM settings WHERE key='waiting_for_internet'").fetchone() is not None
+
+    def internet_restored(self):
+        with self.db:
+            self.db.execute("DELETE FROM settings WHERE key='waiting_for_internet'")
 
     def remove(self, ids):
         with self.db:

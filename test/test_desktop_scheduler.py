@@ -172,6 +172,48 @@ class TestBackgroundScheduler(unittest.TestCase):
             self.wait_for(lambda: self.worker.store.jobs()[0]['status'] == 'completed')
         self.assertIsNone(self.worker.store.jobs()[0]['retry_at'])
 
+    def test_outage_pauses_queue_across_restart_without_consuming_retries(self):
+        self.worker.store.add([{'url': 'https://example.com/second.mp4'}], self.directory, 360)
+        self.worker.check_internet = lambda: False
+        with self.command('print("ERROR: Network is unreachable"); raise SystemExit(1)') as command:
+            self.wait_for(self.worker.store.waiting_for_internet)
+            self.now += timedelta(minutes=2)
+            self.worker.tick()
+            self.assertEqual(command.call_count, 1)
+        failed, pending = self.worker.store.jobs()
+        self.assertEqual(failed['retry_count'], 0)
+        self.assertEqual(pending['status'], 'pending')
+        self.worker.close()
+        self.worker = SchedulerWorker(self.directory / 'queue.sqlite3', clock=lambda: self.now,
+                                      check_internet=lambda: True)
+        self.addCleanup(self.worker.close)
+        self.assertTrue(self.worker.store.waiting_for_internet())
+        self.now = self.now.replace(day=8, hour=6)
+        self.worker.tick()
+        self.assertTrue(self.worker.store.waiting_for_internet())
+        self.assertIsNone(self.worker.process)
+        self.now = self.now.replace(hour=23)
+        output = self.directory / 'restored.mp4'
+        script = f'open({str(output)!r}, "wb").close(); print({("GUI_FILE " + json.dumps(str(output)))!r})'
+        with self.command(script) as command:
+            self.wait_for(lambda: all(job['status'] == 'completed' for job in self.worker.store.jobs()))
+            self.assertEqual(command.call_count, 2)
+        self.assertFalse(self.worker.store.waiting_for_internet())
+
+    def test_private_video_needs_action_but_reachable_host_timeout_retries(self):
+        self.worker.check_internet = lambda: True
+        self.worker.store.add([{'url': 'https://example.com/timeout.mp4'}], self.directory, 360)
+        with patch('yt_dlp_gui.scheduler.download_command', side_effect=[
+            [sys.executable, '-c', 'print("ERROR: Private video"); raise SystemExit(1)'],
+            [sys.executable, '-c', 'print("ERROR: Connection timed out"); raise SystemExit(1)'],
+        ]):
+            self.wait_for(lambda: all(job['status'] == 'failed' for job in self.worker.store.jobs()))
+        private, timeout = self.worker.store.jobs()
+        self.assertIsNone(private['retry_at'])
+        self.assertIn('دسترسی به ویدئو', private['error'])
+        self.assertEqual(timeout['retry_at'], self.now.timestamp() + 60)
+        self.assertFalse(self.worker.store.waiting_for_internet())
+
 
 if __name__ == '__main__':
     unittest.main()

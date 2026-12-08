@@ -464,8 +464,10 @@ class DownloadWindow(QWidget):
         self.schedule_label.setText(text)
         if schedule.enabled and (active or future):
             repeat = 'هر شب' if schedule.daily else 'یک نوبت'
-            self.night_summary.setText(
-                f'دانلود شبانه · {repeat} · \u2066{schedule.start}\u2069 تا \u2066{schedule.end}\u2069')
+            summary = f'دانلود شبانه · {repeat} · \u2066{schedule.start}\u2069 تا \u2066{schedule.end}\u2069'
+            if self.store.waiting_for_internet():
+                summary += ' · منتظر برگشت اینترنت'
+            self.night_summary.setText(summary)
         else:
             self.night_summary.setText(text)
 
