@@ -54,6 +54,7 @@ class DownloadWindow(QWidget):
             self.store.recover_interrupted()
             self.lease.release()
         self.queue_running = False
+        self._single_job_id = None
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.service_installer = service_installer
         self.external_active = False
@@ -143,7 +144,15 @@ class DownloadWindow(QWidget):
         navigation.addStretch()
 
         queue_page = QWidget()
-        queue_layout = QVBoxLayout(queue_page)
+        queue_container = QHBoxLayout(queue_page)
+        queue_container.setContentsMargins(0, 0, 0, 0)
+        queue_container.setSpacing(0)
+        queue_content = QWidget()
+        queue_content.setMaximumWidth(1200)
+        queue_container.addStretch()
+        queue_container.addWidget(queue_content, 100)
+        queue_container.addStretch()
+        queue_layout = QVBoxLayout(queue_content)
         queue_layout.setContentsMargins(23, 20, 23, 17)
         queue_layout.setSpacing(12)
         title_row = QHBoxLayout()
@@ -153,10 +162,8 @@ class DownloadWindow(QWidget):
         self.queue_summary.setWordWrap(True)
         title_column.addWidget(self.queue_summary)
         title_row.addLayout(title_column, 1)
-        self.new_download = button('افزودن دانلود', 'primary')
+        self.new_download = button('افزودن دانلود', 'queueAction')
         self.new_download.clicked.connect(self.show_add_dialog)
-        title_row.addWidget(self.new_download, 0, Qt.AlignmentFlag.AlignTop)
-        queue_layout.addLayout(title_row)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
@@ -167,11 +174,19 @@ class DownloadWindow(QWidget):
         self.queue_view = QueueView(self.progress, self.progress_label)
         self.run_button = self.queue_view.run_button
         self.stop_button = self.queue_view.stop_button
+        for control in (self.new_download, self.run_button, self.stop_button):
+            title_row.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
+        queue_layout.addLayout(title_row)
         self.run_button.clicked.connect(self.run_queue)
         self.stop_button.clicked.connect(self.stop_queue)
+        self.queue_view.start_item.connect(lambda job_id: self.run_queue(job_id=job_id))
+        self.queue_view.stop_item.connect(self.stop_queue)
         self.queue_view.retry.connect(self.retry_job)
         self.queue_view.remove.connect(self.remove_job)
         self.queue_view.open_folder.connect(self.show_download_folder)
+        self.queue_view.open_file.connect(self.open_download_file)
+        self.queue_view.open_link.connect(self.open_video_link)
+        self.queue_view.copy_link.connect(self.copy_video_link)
         queue_layout.addWidget(self.queue_view, 1)
         strip = QFrame()
         strip.setObjectName('scheduleStrip')
@@ -664,8 +679,8 @@ class DownloadWindow(QWidget):
         self.feedback(f'{added} مورد به صف اضافه شد. {len(entries) - added} مورد تکراری بود.')
         return added > 0
 
-    def run_queue(self):
-        if self.busy or self.queue_running or self._closing:
+    def run_queue(self, checked=False, *, job_id=None):
+        if self.busy or self.queue_running or self.external_active or self._closing:
             return
         if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
             self.status.setText('برای اجرای صف، FFmpeg باید نصب باشد.')
@@ -676,6 +691,7 @@ class DownloadWindow(QWidget):
         self.store.recover_interrupted()
         active = self.store.schedule().active_window(self.clock())
         self._manual_schedule_end = active[1] if active else None
+        self._single_job_id = job_id
         self.queue_running = True
         if self.queue_view.status_filter is not None:
             self.queue_view.set_filter(None)
@@ -684,9 +700,10 @@ class DownloadWindow(QWidget):
     def start_next(self):
         if not self.queue_running or self._closing or self.busy:
             return
-        self.current_job = self.store.claim_next()
+        self.current_job = self.store.claim_next(self._single_job_id)
         if not self.current_job:
             self.queue_running = False
+            self._single_job_id = None
             self.lease.release()
             self.set_busy(False)
             self.refresh_queue()
@@ -793,6 +810,7 @@ class DownloadWindow(QWidget):
 
     def stop_queue(self, checked=False, *, pause_schedule=True):
         self.queue_running = False
+        self._single_job_id = None
         if pause_schedule:
             schedule = self.store.schedule()
             active = schedule.active_window(self.clock())
@@ -840,6 +858,18 @@ class DownloadWindow(QWidget):
     def show_download_folder(self, folder):
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(folder)):
             self.status.setText('بازکردن پوشهٔ دانلود ممکن نشد.')
+
+    def open_download_file(self, filename):
+        if not Path(filename).is_file() or not QDesktopServices.openUrl(QUrl.fromLocalFile(filename)):
+            self.status.setText('بازکردن فایل دانلودشده ممکن نشد.')
+
+    def open_video_link(self, url):
+        if not valid_url(url) or not QDesktopServices.openUrl(QUrl(url)):
+            self.status.setText('بازکردن لینک ویدئو ممکن نشد.')
+
+    def copy_video_link(self, url):
+        QApplication.clipboard().setText(url)
+        self.status.setText('لینک ویدئو کپی شد.')
 
     def closeEvent(self, event):
         if not self._closing:

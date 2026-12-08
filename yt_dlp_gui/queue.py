@@ -8,6 +8,17 @@ from urllib.parse import parse_qs, urlsplit
 from .subtitles import SubtitleOptions
 
 
+def thumbnail_url(value):
+    if isinstance(value, str):
+        try:
+            parts = urlsplit(value.strip())
+            if parts.scheme in ('http', 'https') and parts.hostname and not (parts.username or parts.password):
+                return value.strip()
+        except ValueError:
+            pass
+    return ''
+
+
 def canonical_url(url):
     parts = urlsplit(url.strip())
     host = (parts.hostname or '').lower()
@@ -41,7 +52,14 @@ def collection_entry(info):
         url = canonical_url(url)
     except ValueError:
         return None
-    return {'url': url, 'title': info.get('title') or info.get('id') or url,
+    thumbnails = info.get('thumbnails')
+    if not isinstance(thumbnails, (list, tuple)):
+        thumbnails = ()
+    thumbnail = thumbnail_url(info.get('thumbnail')) or next((
+        image for item in reversed(thumbnails) if isinstance(item, dict)
+        if (image := thumbnail_url(item.get('url')))
+    ), '')
+    return {'url': url, 'title': info.get('title') or info.get('id') or url, 'thumbnail': thumbnail,
             'source': info.get('playlist_title') or info.get('channel') or '',
             'duration': info.get('duration')}
 
@@ -64,7 +82,7 @@ class QueueStore:
             subtitle_options TEXT NOT NULL DEFAULT '{}',
             subtitle_files TEXT NOT NULL DEFAULT '[]',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            completed_at TEXT
+            completed_at TEXT, thumbnail TEXT NOT NULL DEFAULT ''
         )''')
         columns = {column['name'] for column in self.db.execute('PRAGMA table_info(jobs)')}
         if 'subtitle_options' not in columns:
@@ -73,6 +91,8 @@ class QueueStore:
             self.db.execute("ALTER TABLE jobs ADD COLUMN subtitle_files TEXT NOT NULL DEFAULT '[]'")
         if 'completed_at' not in columns:
             self.db.execute('ALTER TABLE jobs ADD COLUMN completed_at TEXT')
+        if 'thumbnail' not in columns:
+            self.db.execute("ALTER TABLE jobs ADD COLUMN thumbnail TEXT NOT NULL DEFAULT ''")
         self.db.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
         self.db.execute('''CREATE TABLE IF NOT EXISTS inbox_receipts (
             endpoint TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (endpoint, id)
@@ -107,11 +127,15 @@ class QueueStore:
             if subtitles.languages:
                 identity.append(subtitles.serialize())
             key = json.dumps(identity)
+            thumbnail = thumbnail_url(entry.get('thumbnail'))
             cursor = self.db.execute('''INSERT OR IGNORE INTO jobs
-                (job_key, url, title, source, destination, height, subtitle_options)
-                VALUES (?, ?, ?, ?, ?, ?, ?)''',
-                (key, url, entry.get('title') or url, entry.get('source') or '', destination, height, subtitles.serialize()))
+                (job_key, url, title, source, destination, height, subtitle_options, thumbnail)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+                (key, url, entry.get('title') or url, entry.get('source') or '', destination, height,
+                 subtitles.serialize(), thumbnail))
             added += cursor.rowcount
+            if not cursor.rowcount and thumbnail:
+                self.db.execute("UPDATE jobs SET thumbnail=? WHERE job_key=? AND thumbnail=''", (thumbnail, key))
         return added
 
     def jobs(self):
@@ -121,10 +145,14 @@ class QueueStore:
         with self.db:
             self.db.execute("UPDATE jobs SET status='pending', error='' WHERE status='downloading'")
 
-    def claim_next(self):
+    def claim_next(self, job_id=None):
         self.db.execute('BEGIN IMMEDIATE')
         try:
-            job = self.db.execute("SELECT * FROM jobs WHERE status='pending' ORDER BY id LIMIT 1").fetchone()
+            query = "SELECT * FROM jobs WHERE status='pending'"
+            if job_id is None:
+                job = self.db.execute(query + ' ORDER BY id LIMIT 1').fetchone()
+            else:
+                job = self.db.execute(query + ' AND id=?', (job_id,)).fetchone()
             if job:
                 self.db.execute("UPDATE jobs SET status='downloading', error='' WHERE id=?", (job['id'],))
             self.db.commit()

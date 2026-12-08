@@ -68,6 +68,18 @@ class TestPersistentQueue(unittest.TestCase):
             self.assertIsNone(collection_entry(entry))
         self.assertEqual(collection_entry({'url': 'https://youtu.be/video', 'title': 'ویدئو'})['title'], 'ویدئو')
 
+    def test_existing_job_can_gain_a_thumbnail_without_being_duplicated(self):
+        entry = {'url': 'https://example.com/video.mp4'}
+        self.assertEqual(self.store.add([entry], self.directory.name, None), 1)
+        thumbnail = 'https://example.com/preview.jpg'
+        enriched = collection_entry({**entry, 'thumbnails': [{'url': thumbnail}, {'url': 'file:///tmp/private'}]})
+        self.assertEqual(self.store.add([enriched], self.directory.name, None), 0)
+        self.store.close()
+        self.store = QueueStore(self.path)
+        job, = self.store.jobs()
+        self.assertEqual(job['thumbnail'], thumbnail)
+        self.assertEqual(job['status'], 'pending')
+
 
 if __name__ == '__main__':
     unittest.main()
