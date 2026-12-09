@@ -25,7 +25,7 @@ from .channel_view import ChannelView
 from .downloads import QueueLease, download_command, runtime_args
 from .formats import QUALITY_HEIGHTS
 from .inbox_view import InboxView
-from .queue import QueueStore, collection_entry
+from .queue import QueueStore, collection_entry, playlist_details
 from .queue_view import QueueView, button, label
 from .schedule import Schedule
 from .subtitle_view import SubtitleView
@@ -64,6 +64,7 @@ class DownloadWindow(QWidget):
         self._closing = False
         self.entries = []
         self.entry_urls = set()
+        self.playlist = None
         self.collection_cancelled = False
         self.output_file = None
         self.subtitle_files = []
@@ -517,6 +518,7 @@ class DownloadWindow(QWidget):
     def clear_preview(self):
         self.entries.clear()
         self.entry_urls.clear()
+        self.playlist = None
         self.preview.setRowCount(0)
         self.collection_panel.hide()
         self.subtitle_view.enabled.setChecked(False)
@@ -604,6 +606,8 @@ class DownloadWindow(QWidget):
             return
         if not entry or entry['url'] in self.entry_urls:
             return
+        if self.playlist is None:
+            self.playlist = playlist_details(info, self.url.text().strip())
         if info.get('_type') in (None, 'video'):
             entry['subtitle_catalogue'] = subtitle_catalog(info)
         self.entry_urls.add(entry['url'])
@@ -677,7 +681,12 @@ class DownloadWindow(QWidget):
         if self.subtitle_view.enabled.isChecked() and not preferences.languages:
             self.feedback('برای دانلود زیرنویس دست‌کم یک زبان انتخاب کنید.')
             return False
-        added = self.store.add(entries, self.folder.text(), self.quality.currentData(), preferences)
+        try:
+            added = self.store.add(entries, self.folder.text(), self.quality.currentData(), preferences,
+                                   playlist=self.playlist)
+        except OSError:
+            self.feedback('پوشهٔ پلی‌لیست قابل استفاده نیست. محل ذخیرهٔ دیگری انتخاب کنید.')
+            return False
         self.refresh_queue()
         self.feedback(f'{added} مورد به صف اضافه شد. {len(entries) - added} مورد تکراری بود.')
         return added > 0

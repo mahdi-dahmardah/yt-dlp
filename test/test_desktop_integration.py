@@ -10,7 +10,8 @@ import threading
 import time
 import unittest
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from functools import partial
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -79,7 +80,63 @@ class TestQueueInterface(unittest.TestCase):
         self.assertEqual(jobs[0]['height'], 720)
         self.assertEqual(jobs[0]['source'], 'My playlist')
         self.assertEqual(jobs[0]['status'], 'pending')
+        destination = Path(jobs[0]['destination'])
+        self.assertEqual(destination.parent, self.directory / 'downloads')
+        self.assertTrue(destination.name.startswith('My playlist ['))
         self.assertFalse(self.window.busy)
+
+        window = self.window
+        window.url.setText('https://m.youtube.com/watch?v=test1&list=test')
+        window.quality.setCurrentIndex(window.quality.findData(720))
+        window.parse_collection_line(json.dumps({
+            'url': 'https://youtu.be/test1', 'playlist_title': 'Renamed playlist', 'playlist_id': 'test',
+        }))
+        self.assertFalse(window.add_to_queue())
+        self.assertEqual([job['destination'] for job in window.store.jobs()], [str(destination)])
+
+    def test_playlist_downloads_share_a_folder_distinct_from_other_downloads(self):
+        subprocess.run([
+            'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=64x64',
+            '-t', '1', '-c:v', 'libx264', str(self.directory / 'first.mp4'),
+        ], check=True, capture_output=True)
+        shutil.copyfile(self.directory / 'first.mp4', self.directory / 'second.mp4')
+
+        class Handler(SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Handler, directory=self.directory))
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f'http://127.0.0.1:{server.server_port}'
+        for name, videos in (('first.xml', ('first', 'second')), ('second.xml', ('first',))):
+            items = ''.join(f'<item><title>{video}</title><enclosure url="{base}/{video}.mp4" '
+                            f'type="video/mp4"/></item>' for video in videos)
+            (self.directory / name).write_text(
+                f'<rss version="2.0"><channel><title>آموزش / نمونه</title>{items}</channel></rss>',
+                encoding='utf-8')
+
+        window = self.window
+        for path, count in (('first.xml', 2), ('second.xml', 1), ('first.mp4', 1)):
+            window.url.setText(f'{base}/{path}')
+            window.fetch_collection()
+            self.wait_for(lambda: not window.loading and len(window.entries) == count)
+            self.assertTrue(window.add_to_queue())
+
+        window.run_queue()
+        self.wait_for(lambda: not window.queue_running and not window.busy)
+        jobs = window.store.jobs()
+        self.assertEqual([job['status'] for job in jobs], ['completed'] * 4)
+        first, second, other_playlist, single = [Path(job['output_file']) for job in jobs]
+        self.assertTrue(all(path.is_file() for path in (first, second, other_playlist, single)))
+        root = self.directory / 'downloads'
+        self.assertEqual(first.parent, second.parent)
+        self.assertEqual(first.parent.parent, root)
+        self.assertTrue(first.parent.name.startswith('آموزش'))
+        self.assertEqual(other_playlist.parent.parent, root)
+        self.assertNotEqual(other_playlist.parent, first.parent)
+        self.assertEqual(single.parent, root)
 
     def test_schedule_fields_save_and_restore_without_starting_downloads(self):
         window = self.window

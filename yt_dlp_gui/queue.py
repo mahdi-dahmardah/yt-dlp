@@ -2,12 +2,16 @@
 
 import json
 import sqlite3
+from hashlib import sha256
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+from yt_dlp.utils import sanitize_filename
 
 from .subtitles import SubtitleOptions
 
 RETRY_DELAYS = (60, 180, 600)
+YOUTUBE_HOSTS = ('youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com')
 
 
 def thumbnail_url(value):
@@ -25,7 +29,7 @@ def canonical_url(url):
     parts = urlsplit(url.strip())
     host = (parts.hostname or '').lower()
     video_id = None
-    if host in ('youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'):
+    if host in YOUTUBE_HOSTS:
         if parts.path == '/watch':
             video_id = parse_qs(parts.query).get('v', [None])[0]
         elif parts.path.startswith(('/shorts/', '/live/')):
@@ -66,6 +70,29 @@ def collection_entry(info):
             'duration': info.get('duration')}
 
 
+def playlist_details(info, inspected_url):
+    """Identify a playlist from extractor metadata, even when only one entry is available."""
+    playlist_url = info.get('playlist_webpage_url')
+    playlist_id = info.get('playlist_id')
+    title = info.get('playlist_title')
+    if not (playlist_url or playlist_id or title or info.get('playlist_index')):
+        return None
+
+    if not isinstance(playlist_url, str) or not playlist_url:
+        playlist_url = inspected_url
+    try:
+        parts = urlsplit(playlist_url)
+    except ValueError:
+        parts = urlsplit(inspected_url)
+    url_id = parse_qs(parts.query).get('list', [None])[0]
+    if parts.hostname in (*YOUTUBE_HOSTS, 'youtu.be') and (url_id or playlist_id):
+        identity = f'youtube:{url_id or playlist_id}'
+    else:
+        identity = parts._replace(fragment='').geturl()
+    name = title if isinstance(title, str) else ''
+    return identity, name
+
+
 class QueueStore:
     def __init__(self, path):
         self.path = Path(path)
@@ -103,11 +130,33 @@ class QueueStore:
         self.db.execute('''CREATE TABLE IF NOT EXISTS inbox_receipts (
             endpoint TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (endpoint, id)
         )''')
+        self.db.execute('''CREATE TABLE IF NOT EXISTS playlist_folders (
+            destination TEXT NOT NULL, playlist_key TEXT NOT NULL, folder_name TEXT NOT NULL,
+            PRIMARY KEY (destination, playlist_key)
+        )''')
         self.db.commit()
 
-    def add(self, entries, destination, height, subtitles=SubtitleOptions()):
+    def add(self, entries, destination, height, subtitles=SubtitleOptions(), *, playlist=None):
         with self.db:
+            if playlist:
+                destination = self._playlist_destination(destination, *playlist)
             return self._add(entries, destination, height, subtitles)
+
+    def _playlist_destination(self, destination, identity, title):
+        base = Path(destination).expanduser().resolve()
+        key = sha256(identity.encode()).hexdigest()
+        # --paths expands environment variables, so use a literal full-width dollar sign.
+        name = sanitize_filename(title.replace('$', '＄'))
+        name = name.encode('utf-8', 'ignore')[:160].decode('utf-8', 'ignore').strip(' ._')
+        name = name or 'پلی‌لیست'
+        folder_name = f'{name} [{key[:16]}]'
+        self.db.execute('INSERT OR IGNORE INTO playlist_folders VALUES (?, ?, ?)', (str(base), key, folder_name))
+        row = self.db.execute('SELECT folder_name FROM playlist_folders WHERE destination=? AND playlist_key=?',
+                              (str(base), key)).fetchone()
+        folder = base / row['folder_name']
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            raise OSError('Playlist destination must be a directory')
+        return folder
 
     def add_inbox_item(self, endpoint, item, destination, height):
         with self.db:
