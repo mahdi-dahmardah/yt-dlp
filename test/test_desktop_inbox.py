@@ -89,3 +89,41 @@ class TestDesktopInbox(unittest.TestCase):
         self.assertIsNone(worker.process)
         start.assert_called_once()
         self.assertEqual(start.call_args.args[0][2:], ['yt_dlp_gui.inbox', '--queue', str(self.store.path)])
+
+    def test_playlist_retries_after_restart_and_failed_ack_does_not_expand_again(self):
+        item = {**self.item, 'url': 'https://www.youtube.com/playlist?list=PLtest'}
+        entry = {'url': 'https://www.youtube.com/watch?v=el3E4MbxRqQ', 'title': 'Video'}
+        with (
+            patch('yt_dlp_gui.inbox.time.time', return_value=100),
+            patch('yt_dlp_gui.inbox.request_inbox', return_value={'items': [item, self.item]}) as request,
+            patch('yt_dlp_gui.inbox.inspect_inbox_playlist', side_effect=OSError),
+        ):
+            sync_inbox(self.store, self.settings)
+        request.assert_called_with(self.settings, 'DELETE', {**self.item, 'active': True})
+        self.assertIsNone(self.store.next_inbox_playlist(self.settings.endpoint, 159))
+
+        reopened = QueueStore(self.store.path)
+        self.addCleanup(reopened.close)
+        with (
+            patch('yt_dlp_gui.inbox.time.time', return_value=160),
+            patch('yt_dlp_gui.inbox.request_inbox', side_effect=[{'items': [item]}, TimeoutError]),
+            patch('yt_dlp_gui.inbox.inspect_inbox_playlist',
+                  return_value=([entry], ('youtube:PLtest', 'Playlist'), False)),
+        ):
+            with self.assertRaises(TimeoutError):
+                sync_inbox(reopened, self.settings)
+        self.assertEqual(len(reopened.jobs()), 2)
+        video, playlist_video = reopened.jobs()
+        self.assertEqual(Path(video['destination']), self.directory)
+        self.assertEqual(Path(playlist_video['destination']).parent, self.directory)
+        self.assertTrue(Path(playlist_video['destination']).name.startswith('Playlist ['))
+        completed, = reopened.recent_inbox_playlists(self.settings.endpoint)
+        self.assertEqual((completed['state'], completed['added']), ('completed', 1))
+
+        with (
+            patch('yt_dlp_gui.inbox.request_inbox', side_effect=[{'items': [item]}, {}]) as request,
+            patch('yt_dlp_gui.inbox.inspect_inbox_playlist') as inspect,
+        ):
+            sync_inbox(reopened, self.settings)
+        inspect.assert_not_called()
+        request.assert_called_with(self.settings, 'DELETE', {**item, 'active': False})

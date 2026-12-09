@@ -4,7 +4,9 @@ import argparse
 import hashlib
 import json
 import sqlite3
+import subprocess
 import sys
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -13,7 +15,9 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
 
-from .queue import QueueStore, canonical_url
+from .collections import inspect_inbox_playlist
+from .downloads import QueueLease
+from .queue import QueueStore, canonical_url, youtube_playlist_url
 
 
 @dataclass(frozen=True)
@@ -84,15 +88,40 @@ def sync_inbox(store, settings):
             raise ValueError('Invalid inbox receipt')
         if load_settings(store.path) != settings:
             return
+        if youtube_playlist_url(item['url']):
+            state = store.receive_inbox_playlist(settings.endpoint, item, settings.destination, settings.height)
+            if state != 'pending':
+                acknowledge_playlist(settings, item)
+            continue
         store.add_inbox_item(settings.endpoint, item, settings.destination, settings.height)
         present = any(job['url'] == canonical_url(item['url']) for job in store.jobs())
         request_inbox(settings, 'DELETE', {'id': item['id'], 'url': item['url'], 'active': present})
+
+    pending = store.next_inbox_playlist(settings.endpoint, time.time())
+    if pending is None:
+        return
+    try:
+        entries, playlist, partial = inspect_inbox_playlist(youtube_playlist_url(pending['url']))
+        if load_settings(store.path) != settings:
+            return
+        store.finish_inbox_playlist(pending, entries, playlist, partial)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        if load_settings(store.path) != settings or store.retry_inbox_playlist(pending, time.time()):
+            return
+    acknowledge_playlist(settings, pending)
+
+
+def acknowledge_playlist(settings, item):
+    request_inbox(settings, 'DELETE', {'id': item['id'], 'url': item['url'], 'active': False})
 
 
 def main():
     parser = argparse.ArgumentParser(description='Receive links from the online inbox')
     parser.add_argument('--queue', type=Path, required=True)
     args = parser.parse_args()
+    lease = QueueLease(args.queue, suffix='.inbox.lock')
+    if not lease.acquire():
+        return 0
     store = QueueStore(args.queue)
     try:
         settings = load_settings(store.path)
@@ -109,6 +138,7 @@ def main():
         return 1
     finally:
         store.close()
+        lease.release()
 
 
 if __name__ == '__main__':

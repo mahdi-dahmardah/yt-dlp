@@ -23,6 +23,7 @@ class InboxView(QWidget):
         except (OSError, ValueError, TypeError):
             settings = None
         self.connected = settings is not None
+        self.endpoint = settings.endpoint if settings else None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(23, 20, 23, 17)
@@ -67,9 +68,12 @@ class InboxView(QWidget):
 
         self.connection_status = label(role='accent')
         self.connection_status.setWordWrap(True)
+        self.playlist_status = label(role='hint')
+        self.playlist_status.setWordWrap(True)
         self.feedback = label(role='hint')
         self.feedback.setWordWrap(True)
         placement.addWidget(self.connection_status)
+        placement.addWidget(self.playlist_status)
         placement.addWidget(self.feedback)
         actions = QHBoxLayout()
         self.save = button('ذخیره و فعال‌سازی', 'primary')
@@ -118,6 +122,7 @@ class InboxView(QWidget):
             self.feedback.setText('ذخیرهٔ تنظیمات ممکن نشد.')
             return
         self.connected = True
+        self.endpoint = settings.endpoint
         self.feedback.clear()
         self.refresh()
 
@@ -128,6 +133,7 @@ class InboxView(QWidget):
             self.feedback.setText('قطع اتصال ممکن نشد.')
             return
         self.connected = False
+        self.endpoint = None
         self.token.clear()
         self.feedback.clear()
         self.refresh()
@@ -142,3 +148,20 @@ class InboxView(QWidget):
                   if self.connected else 'صف آنلاین غیرفعال است.')
         self.connection_status.setText(status)
         self.disconnect.setEnabled(self.connected)
+        rows = self.store.recent_inbox_playlists(self.endpoint) if self.connected else []
+        summaries = []
+        for row in rows:
+            name = row['title'] or row['url'].split('list=', 1)[-1][:128].split('&', 1)[0]
+            if row['state'] == 'completed':
+                summary = f"{row['added']} ویدئو اضافه شد، {row['duplicates']} مورد از قبل موجود بود."
+                if row['partial']:
+                    summary += ' بخشی از فهرست در دسترس نبود.'
+            elif row['state'] == 'failed':
+                summary = 'بررسی ناموفق بود. می‌توانید پلی‌لیست را دوباره بفرستید.'
+            elif row['attempts']:
+                summary = 'در انتظار تلاش دوباره برای بررسی فهرست.'
+            else:
+                summary = 'در انتظار بررسی فهرست.'
+            summaries.append(f'پلی‌لیست \u2068{name}\u2069 — {summary}')
+        self.playlist_status.setText('\n'.join(summaries))
+        self.playlist_status.setVisible(bool(summaries))

@@ -1,6 +1,7 @@
 """Transactional, persistent queue independent of the graphical interface."""
 
 import json
+import re
 import sqlite3
 from hashlib import sha256
 from pathlib import Path
@@ -12,6 +13,16 @@ from .subtitles import SubtitleOptions
 
 RETRY_DELAYS = (60, 180, 600)
 YOUTUBE_HOSTS = ('youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com')
+
+
+def youtube_playlist_url(url):
+    parts = urlsplit(url)
+    if (parts.scheme not in ('http', 'https') or parts.netloc not in YOUTUBE_HOSTS
+            or parts.path.rstrip('/') != '/playlist'):
+        return None
+    playlist_id, *_ = parse_qs(parts.query).get('list', [''])
+    if re.fullmatch(r'[A-Za-z0-9_-]{2,128}', playlist_id):
+        return f'https://www.youtube.com/playlist?list={playlist_id}'
 
 
 def thumbnail_url(value):
@@ -134,6 +145,13 @@ class QueueStore:
             destination TEXT NOT NULL, playlist_key TEXT NOT NULL, folder_name TEXT NOT NULL,
             PRIMARY KEY (destination, playlist_key)
         )''')
+        self.db.execute('''CREATE TABLE IF NOT EXISTS inbox_playlists (
+            endpoint TEXT NOT NULL, id TEXT NOT NULL, url TEXT NOT NULL, destination TEXT NOT NULL,
+            height INTEGER, state TEXT NOT NULL DEFAULT 'pending', retry_at REAL NOT NULL DEFAULT 0,
+            attempts INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '',
+            added INTEGER NOT NULL DEFAULT 0, duplicates INTEGER NOT NULL DEFAULT 0,
+            partial INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (endpoint, id)
+        )''')
         self.db.commit()
 
     def add(self, entries, destination, height, subtitles=SubtitleOptions(), *, playlist=None):
@@ -169,6 +187,40 @@ class QueueStore:
     def inbox_status(self):
         row = self.db.execute("SELECT value FROM settings WHERE key='inbox_status'").fetchone()
         return row['value'] if row else ''
+
+    def receive_inbox_playlist(self, endpoint, item, destination, height):
+        with self.db:
+            self.db.execute('''INSERT OR IGNORE INTO inbox_playlists (endpoint, id, url, destination, height)
+                VALUES (?, ?, ?, ?, ?)''', (endpoint, item['id'], item['url'], destination, height))
+        return self.db.execute('SELECT state FROM inbox_playlists WHERE endpoint=? AND id=?',
+                               (endpoint, item['id'])).fetchone()['state']
+
+    def next_inbox_playlist(self, endpoint, now):
+        return self.db.execute('''SELECT * FROM inbox_playlists
+            WHERE endpoint=? AND state='pending' AND retry_at<=? ORDER BY rowid LIMIT 1''',
+                               (endpoint, now)).fetchone()
+
+    def recent_inbox_playlists(self, endpoint):
+        return self.db.execute('''SELECT * FROM inbox_playlists WHERE endpoint=?
+            ORDER BY (state='pending') DESC, rowid DESC LIMIT 3''', (endpoint,)).fetchall()
+
+    def finish_inbox_playlist(self, request, entries, playlist, partial):
+        with self.db:
+            destination = self._playlist_destination(request['destination'], *playlist)
+            added = self._add(entries, destination, request['height'])
+            self.db.execute('''UPDATE inbox_playlists SET state='completed', title=?, added=?, duplicates=?, partial=?
+                WHERE endpoint=? AND id=?''', (playlist[1], added, len(entries) - added, partial,
+                                               request['endpoint'], request['id']))
+
+    def retry_inbox_playlist(self, request, now):
+        attempts = request['attempts']
+        retry = attempts < len(RETRY_DELAYS)
+        with self.db:
+            self.db.execute('''UPDATE inbox_playlists SET state=?, attempts=?, retry_at=?
+                WHERE endpoint=? AND id=?''', ('pending' if retry else 'failed', attempts + 1,
+                                               now + RETRY_DELAYS[attempts] if retry else 0,
+                                               request['endpoint'], request['id']))
+        return retry
 
     def save_inbox_status(self, status):
         with self.db:

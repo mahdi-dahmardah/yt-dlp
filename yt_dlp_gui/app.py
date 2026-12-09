@@ -22,7 +22,8 @@ from PySide6.QtWidgets import (
 from yt_dlp.utils import format_bytes
 
 from .channel_view import ChannelView
-from .downloads import QueueLease, download_command, runtime_args
+from .collections import inspection_args
+from .downloads import QueueLease, download_command
 from .formats import QUALITY_HEIGHTS
 from .inbox_view import InboxView
 from .queue import QueueStore, collection_entry, playlist_details
@@ -585,10 +586,7 @@ class DownloadWindow(QWidget):
         self.dialog_status.setText('در حال بررسی لینک…')
         self.url.setEnabled(False)
         self.fetch_button.setEnabled(False)
-        args = ['-m', 'yt_dlp', '--ignore-config', '--flat-playlist', '--lazy-playlist',
-                '--dump-json', '--simulate', '--write-subs', '--write-auto-subs', '--yes-playlist', '--ignore-errors',
-                '--socket-timeout', '20', '--extractor-retries', '2',
-                *runtime_args(), '--', self.url.text().strip()]
+        args = inspection_args(self.url.text().strip(), subtitles=True)
         self.collection_process.start(sys.executable, args)
 
     def read_collection(self):

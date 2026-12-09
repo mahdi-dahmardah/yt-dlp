@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Send YouTube to yt-dlp
 // @namespace    https://github.com/mahdi-dahmardah/yt-dlp
-// @version      0.1.4
-// @description  Send the current YouTube video to your yt-dlp online queue.
+// @version      0.1.5
+// @description  Send a YouTube video or playlist to your yt-dlp online queue.
 // @match        https://www.youtube.com/*
 // @match        https://m.youtube.com/*
 // @noframes
@@ -27,12 +27,9 @@
     panel.dir = 'rtl';
     panel.hidden = true;
 
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = 'ارسال به دانلودر';
-    const status = document.createElement('div');
-    status.setAttribute('role', 'status');
-    panel.append(button, status);
+    const videoAction = action();
+    const playlistAction = action('ارسال کل پلی‌لیست');
+    panel.append(videoAction.button, videoAction.status, playlistAction.button, playlistAction.status);
 
     const settingsHost = document.createElement('div');
     settingsHost.id = 'yt-dlp-mobile-inbox-settings';
@@ -142,12 +139,26 @@
         }
     `);
 
-    function videoUrl() {
-        const page = new URL(location.href);
+    function action(text) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = text ?? 'ارسال به دانلودر';
+        const status = document.createElement('div');
+        status.setAttribute('role', 'status');
+        return { button, status };
+    }
+
+    function videoUrl(page) {
         const id = page.pathname === '/watch'
             ? page.searchParams.get('v')
             : page.pathname.match(/^\/(?:shorts|live)\/([^/]+)\/?$/)?.[1];
         return /^[\w-]{11}$/.test(id ?? '') ? `https://www.youtube.com/watch?v=${id}` : null;
+    }
+
+    function playlistUrl(page) {
+        if (!['/playlist', '/playlist/', '/watch'].includes(page.pathname)) return null;
+        const id = page.searchParams.get('list');
+        return /^[A-Za-z0-9_-]{2,128}$/.test(id ?? '') ? `https://www.youtube.com/playlist?list=${id}` : null;
     }
 
     function videoTitle(url) {
@@ -186,11 +197,17 @@
     }
 
     function render() {
-        const url = videoUrl();
-        const attempt = attempts.get(url);
-        panel.hidden = !url;
-        button.disabled = Boolean(attempt?.sending || attempt?.sent);
-        status.textContent = attempt?.message ?? '';
+        const page = new URL(location.href);
+        const video = videoUrl(page);
+        const playlist = playlistUrl(page);
+        panel.hidden = !video && !playlist;
+        videoAction.button.textContent = playlist ? 'ارسال این ویدئو' : 'ارسال به دانلودر';
+        for (const [control, url] of [[videoAction, video], [playlistAction, playlist]]) {
+            const attempt = attempts.get(url);
+            control.button.hidden = !url;
+            control.button.disabled = Boolean(attempt?.sending || attempt?.sent);
+            control.status.textContent = attempt?.message ?? '';
+        }
     }
 
     function post({ endpoint, token }, item) {
@@ -222,7 +239,7 @@
         render();
 
         try {
-            const title = videoTitle(url);
+            const title = new URL(url).pathname === '/watch' ? videoTitle(url) : '';
             const { status: code, response } = await post(settings, { id: attempt.id, url, ...(title && { title }) });
             attempt.sent = (code === 200 || code === 201) && response?.item?.id === attempt.id;
             if (code === 409 && response?.duplicate === true) {
@@ -277,7 +294,8 @@
         const url = sendAfterSetup;
         sendKey.input.value = '';
         dialog.close();
-        if (url && videoUrl() === url) send(url, settings);
+        const page = new URL(location.href);
+        if (url && (videoUrl(page) === url || playlistUrl(page) === url)) send(url, settings);
         else render();
     });
 
@@ -287,15 +305,17 @@
         sendKey.input.value = '';
         sendAfterSetup = null;
     });
-    button.addEventListener('click', event => {
-        if (!event.isTrusted) return;
-        const url = videoUrl();
-        if (!url) return;
+    for (const [control, getUrl] of [[videoAction, videoUrl], [playlistAction, playlistUrl]]) {
+        control.button.addEventListener('click', event => {
+            if (!event.isTrusted) return;
+            const url = getUrl(new URL(location.href));
+            if (!url) return;
 
-        const settings = GM_getValue(settingsKey, {});
-        if (settings.endpoint && settings.token) send(url, settings);
-        else showSettings(url);
-    });
+            const settings = GM_getValue(settingsKey, {});
+            if (settings.endpoint && settings.token) send(url, settings);
+            else showSettings(url);
+        });
+    }
 
     GM_registerMenuCommand('تنظیم صف آنلاین', () => showSettings());
     document.body.append(panel, settingsHost);
