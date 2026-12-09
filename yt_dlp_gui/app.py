@@ -183,6 +183,7 @@ class DownloadWindow(QWidget):
         self.queue_view.stop_item.connect(self.stop_queue)
         self.queue_view.retry.connect(self.retry_job)
         self.queue_view.remove.connect(self.remove_job)
+        self.queue_view.clear_completed.connect(self.clear_completed_jobs)
         self.queue_view.open_folder.connect(self.show_download_folder)
         self.queue_view.open_file.connect(self.open_download_file)
         self.queue_view.open_link.connect(self.open_video_link)
@@ -856,6 +857,17 @@ class DownloadWindow(QWidget):
     def remove_job(self, job_id):
         self.store.remove([job_id])
         self.refresh_queue()
+
+    def clear_completed_jobs(self):
+        answer = QMessageBox.question(
+            self, 'حذف سابقهٔ دانلودها',
+            'همهٔ دانلودهای کامل‌شده از سابقه حذف شوند؟ فایل‌های دانلودشده حذف نمی‌شوند.',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer == QMessageBox.StandardButton.Yes:
+            count = self.store.clear_completed()
+            self.refresh_queue()
+            self.status.setText(f'{count} مورد کامل‌شده از سابقه حذف شد.')
 
     def show_download_folder(self, folder):
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(folder)):

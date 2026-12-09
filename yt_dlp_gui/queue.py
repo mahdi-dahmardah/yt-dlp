@@ -215,6 +215,10 @@ class QueueStore:
         with self.db:
             self.db.executemany("DELETE FROM jobs WHERE id=? AND status!='downloading'", ((i,) for i in ids))
 
+    def clear_completed(self):
+        with self.db:
+            return self.db.execute("DELETE FROM jobs WHERE status='completed'").rowcount
+
     def close(self):
         self.db.close()
 

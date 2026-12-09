@@ -206,6 +206,30 @@ class TestQueueInterface(unittest.TestCase):
         window.queue_view.filter_buttons['completed'].click()
         self.assertIn(active['title'], visible_titles())
 
+    def test_clear_completed_history_preserves_other_jobs_and_files(self):
+        from PySide6.QtWidgets import QMessageBox
+
+        window = self.window
+        window.store.add([{'url': f'https://youtu.be/clear{i}'} for i in range(4)], self.directory, 720)
+        completed, completed2, pending, failed = window.store.jobs()
+        sample = self.directory / 'download.mp4'
+        sample.write_bytes(b'video')
+        for job in (completed, completed2):
+            window.store.update(job['id'], 'completed', output_file=sample)
+        window.store.update(failed['id'], 'failed', error='Offline')
+        window.refresh_queue()
+        window.queue_view.filter_buttons['completed'].click()
+        control = window.queue_view.clear_completed_button
+        self.assertTrue(control.isEnabled())
+        with patch('yt_dlp_gui.app.QMessageBox.question', return_value=QMessageBox.StandardButton.No):
+            control.click()
+        self.assertEqual(len(window.store.jobs()), 4)
+        with patch('yt_dlp_gui.app.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
+            control.click()
+        self.assertEqual([job['id'] for job in window.store.jobs()], [pending['id'], failed['id']])
+        self.assertTrue(sample.is_file())
+        self.assertFalse(control.isEnabled())
+
     def test_stop_pauses_only_this_night(self):
         window = self.window
         window.clock = lambda: datetime(2026, 12, 8, 1, 0, tzinfo=ZoneInfo('Asia/Kabul'))

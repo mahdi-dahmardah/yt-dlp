@@ -45,6 +45,7 @@ class QueueView(QWidget):
     stop_item = Signal()
     retry = Signal(int)
     remove = Signal(int)
+    clear_completed = Signal()
     open_folder = Signal(str)
     open_file = Signal(str)
     open_link = Signal(str)
@@ -82,6 +83,10 @@ class QueueView(QWidget):
             filter_layout.addWidget(control)
         tools.addWidget(group)
         tools.addStretch()
+        self.clear_completed_button = button('حذف همهٔ کامل‌شده‌ها', 'queueRemove')
+        self.clear_completed_button.setToolTip('حذف سابقهٔ دانلودهای کامل‌شده؛ فایل‌ها باقی می‌مانند')
+        self.clear_completed_button.clicked.connect(self.clear_completed.emit)
+        tools.addWidget(self.clear_completed_button)
         self.run_button = button('شروع / ادامهٔ صف', 'primary')
         self.stop_button = button('توقف صف', 'queueStop')
         self.stop_button.hide()
@@ -168,6 +173,8 @@ class QueueView(QWidget):
     def render(self, jobs):
         self.jobs = jobs
         counts = Counter(job['status'] for job in jobs)
+        self.clear_completed_button.setVisible(self.status_filter == 'completed')
+        self.clear_completed_button.setEnabled(counts['completed'] > 0)
         self.pending_count = counts['pending']
         self.item_starts.clear()
         self.item_stops.clear()
