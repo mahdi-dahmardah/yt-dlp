@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import QDate, QLockFile, QProcess, Qt, QTime, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase
+from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDateEdit, QDialog,
     QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLineEdit, QMessageBox, QProgressBar,
@@ -901,6 +901,8 @@ class DownloadWindow(QWidget):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName('دانلودر')
+    app.setDesktopFileName('yt-dlp-desktop')
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name('icon.svg'))))
     if 'DejaVu Sans' in QFontDatabase.families():
         app.setFont(QFont('DejaVu Sans', 10))
     directory = data_directory()
